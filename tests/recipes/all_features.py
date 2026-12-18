@@ -51,5 +51,6 @@ def build(ctx):
                   [('a', 'b', '#2255aa'), ('b', 'c', '#d9a27c'), ('d', 'e')], subdiv=1, smooth=0.5)
     body.paint_where('#111111', lambda c: c.z < 0.05)
     body.paint_where('#eeeeee', lambda c: c.z > 0.55, per='face')
+    body.cut((x + 1.5, 0, 0.3)).paint_where('#aa2222', lambda c: 0.3 < c.z < 0.45, per='face')   # cut
     m.weather(ctx.rng)
     return m.done()

@@ -12,6 +12,12 @@ image, as a blender-forge recipe.
 How to work:
 1. Study the reference. Name the object, estimate its real size in meters, list its main parts,
    colors and materials, and note its style. If the image shows several objects, model the main one.
+   Measure the proportions in the picture's pixels (for example blade width : blade length,
+   guard span : blade width, head : body height) and write them as a comment in the recipe; the
+   model keeps them. A stylized or fantasy object keeps its stylized proportions: do not shrink
+   a wide blade or a big head toward real-world averages.
+   Note what shines: metal (steel, gold, bronze) gets material('metal') or 'polished', gems and
+   lacquer 'shiny', light and magic 'glow'. Blades come from blade().
 2. Write the complete recipe to recipe.py (import forge as f; META with name, budget and real
    size; build(ctx)). Use the forge API documented below.
 3. Build it and render the preview sheet.
@@ -63,8 +69,19 @@ def system_prompt(engine, reference=None):
     return f'{TASK}\n{tools}\n# blender-forge reference\n\n{_skill_docs()}'
 
 
-def first_message(description):
+SMALL_SIDE = 300
+
+
+def first_message(description, size=None):
+    """The user's first turn. size: the picture's (width, height) in pixels as uploaded."""
+    text = 'Make a 3D model of the object in the reference image.'
+    if size:
+        w, h = size
+        text += f'\n\nThe picture is {w} x {h} px.'
+        if max(w, h) < SMALL_SIDE:
+            text += (' That is small (an icon or thumbnail): follow its outline, proportions and '
+                     'colors, and say in your summary which details you had to guess.')
     note = (description or '').strip()
     if note:
-        return f'Make a 3D model of the object in the reference image.\n\nUser note: {note}'
-    return 'Make a 3D model of the object in the reference image.'
+        text += f'\n\nUser note: {note}'
+    return text

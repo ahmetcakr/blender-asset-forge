@@ -1,6 +1,6 @@
 // blender-forge web app: gallery, new-from-image, open file, chat, recipe editor, info.
 
-import { Viewer } from './viewer.js';
+import { Viewer, LIGHT_DEFAULTS } from './viewer.js';
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -304,6 +304,7 @@ function openNew(file) {
   $('#new-preview').hidden = true;
   $('#new-drop-text').hidden = false;
   $('#new-error').hidden = true;
+  $('#new-hint').hidden = true;
   $('#new-name').value = '';
   $('#new-note').value = '';
   $('#new-engine').value = state.settings.engine;
@@ -323,6 +324,10 @@ async function pickImage(file) {
   $('#new-preview').hidden = false;
   $('#new-drop-text').hidden = true;
   $('#new-error').hidden = true;
+  const [w, h] = newImage.size;
+  $('#new-hint').hidden = Math.max(w, h) >= SMALL_SIDE;
+  $('#new-hint').textContent = `Small picture (${w} × ${h} px): the model will follow its outline and ` +
+    'colors, but small parts will be guesses. A larger picture gives a closer model.';
   if (!$('#new-name').value) $('#new-name').value = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ');
 }
 
@@ -334,9 +339,10 @@ const MAX_BYTES = 4.5 * 1024 * 1024;   // the server and the Claude API take up 
 async function fitImage(file) {
   const bmp = await createImageBitmap(file);
   const k = Math.min(1, MAX_SIDE / Math.max(bmp.width, bmp.height));
+  const size = [bmp.width, bmp.height];   // as drawn, before scaling: tells the agent the detail level
   if (k === 1 && file.size <= MAX_BYTES) {
     bmp.close();
-    return { name: file.name, data: await readFile(file) };
+    return { name: file.name, data: await readFile(file), size };
   }
   const canvas = document.createElement('canvas');
   canvas.width = Math.max(1, Math.round(bmp.width * k));
@@ -347,7 +353,7 @@ async function fitImage(file) {
   bmp.close();
   const base = file.name.replace(/\.[^.]+$/, '') || 'image';
   let data = canvas.toDataURL('image/png');
-  if (data.length * 0.75 <= MAX_BYTES) return { name: base + '.png', data };
+  if (data.length * 0.75 <= MAX_BYTES) return { name: base + '.png', data, size };
   // too big as PNG (a photo): JPEG on white, since JPEG has no transparency
   g.globalCompositeOperation = 'destination-over';
   g.fillStyle = '#fff';
@@ -356,8 +362,12 @@ async function fitImage(file) {
     data = canvas.toDataURL('image/jpeg', q);
     if (data.length * 0.75 <= MAX_BYTES) break;
   }
-  return { name: base + '.jpg', data };
+  return { name: base + '.jpg', data, size };
 }
+
+// Below this many pixels on the long side a picture (an inventory icon, a thumbnail) shows the
+// outline and colors, not the proportions of small parts.
+const SMALL_SIDE = 300;
 
 function showNewError(text) {
   $('#new-error').textContent = text;
@@ -481,6 +491,7 @@ function wire() {
   $('#t-figure').onclick = (e) => { const on = !e.target.classList.contains('on'); e.target.classList.toggle('on', on); viewer.setFigure(on); };
   $('#t-wire').onclick = (e) => { const on = !e.target.classList.contains('on'); e.target.classList.toggle('on', on); viewer.setWire(on); };
   $('#t-reset').onclick = () => viewer.resetView();
+  setupLightPanel();
 
   // rename
   $('#p-name').ondblclick = async () => {
@@ -537,6 +548,7 @@ function wire() {
 
 async function main() {
   viewer = new Viewer($('#viewer'));
+  window.forgeViewer = viewer;   // for the browser console and UI tests
   wire();
   await refreshState();
   if (currentId && state.projects.some((p) => p.id === currentId)) await select(currentId);
@@ -545,3 +557,93 @@ async function main() {
 }
 
 main().catch((e) => toast(`Could not start: ${e.message}`, true));
+
+// Light panel: sliders and colors edit the viewer's lights, handles in the view move the sun
+// and the lamps; the choice is kept in this browser.
+const LIGHT_PRESETS = {
+  studio: { ...LIGHT_DEFAULTS },
+  sunny: { sunAzimuth: 50, sunElevation: 60, sun: 3.2, sunColor: '#fff6e0', ambient: 1.2, ambientColor: '#dfefff',
+    reflections: 1.2, rim: 0, rimColor: '#dfe8ff', fill: 0, shadows: true },
+  dusk: { sunAzimuth: 120, sunElevation: 8, sun: 2.4, sunColor: '#ff9a52', ambient: 0.35, ambientColor: '#6f7fb8',
+    reflections: 0.6, rim: 2.5, rimColor: '#8fb0ff', fill: 0.3, shadows: true },
+  dark: { sunAzimuth: 30, sunElevation: 40, sun: 0.6, sunColor: '#b9c8ff', ambient: 0.15, ambientColor: '#ffffff',
+    reflections: 0.35, rim: 1.5, rimColor: '#dfe8ff', fill: 0, shadows: false },
+};
+
+function setupLightPanel() {
+  const panel = $('#light-panel');
+  const list = $('#lamp-list');
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem('forge.light') || '{}'); } catch { saved = {}; }
+
+  const showLamps = (L) => {
+    // rebuild only when the count changes, so a drag or a slider keeps its focus
+    if (list.children.length !== L.lamps.length) {
+      list.replaceChildren(...L.lamps.map((_, i) => {
+        const row = document.createElement('div');
+        row.className = 'lamp';
+        row.innerHTML = `<span>Lamp ${i + 1}</span><input type="range" min="0" max="10" step="0.1" data-lamp="${i}">`
+          + `<input type="color" data-lamp-color="${i}" title="Lamp color">`
+          + `<button data-lamp-remove="${i}" title="Remove this lamp">×</button>`;
+        return row;
+      }));
+    }
+    L.lamps.forEach((l, i) => {
+      list.querySelector(`[data-lamp="${i}"]`).value = l.intensity;
+      list.querySelector(`[data-lamp-color="${i}"]`).value = l.color;
+    });
+    $('#lamp-add').disabled = L.lamps.length >= 8;
+  };
+  const show = (L) => {
+    for (const input of panel.querySelectorAll('[data-light]')) {
+      const k = input.dataset.light;
+      if (input.type === 'checkbox') input.checked = !!L[k];
+      else if (input.type === 'color') input.value = L[k];
+      else {
+        input.value = L[k];
+        const out = input.nextElementSibling;
+        if (out && out.tagName === 'OUTPUT') {
+          out.textContent = /Azimuth|Elevation/.test(k) ? `${L[k]}°` : Number(L[k]).toFixed(1);
+        }
+      }
+    }
+    showLamps(L);
+  };
+  const save = (L) => localStorage.setItem('forge.light', JSON.stringify(L));
+  const apply = (changes) => {
+    const L = viewer.setLight(changes);
+    save(L);
+    show(L);
+  };
+  viewer.onLightChange = (L) => { save(L); show(L); };   // dragged in the view
+
+  const start = Object.fromEntries(Object.entries(saved).filter(([k]) => k in LIGHT_DEFAULTS));
+  if (start.lamps && !Array.isArray(start.lamps)) delete start.lamps;
+  apply(start);
+
+  panel.addEventListener('input', (e) => {
+    const t = e.target, L = viewer.light;
+    if (t.dataset.light) {
+      const k = t.dataset.light;
+      apply({ [k]: t.type === 'checkbox' ? t.checked : t.type === 'color' ? t.value : Number(t.value) });
+    } else if (t.dataset.lamp !== undefined || t.dataset.lampColor !== undefined) {
+      const i = Number(t.dataset.lamp ?? t.dataset.lampColor);
+      const lamps = L.lamps.map((l) => ({ ...l }));
+      if (t.dataset.lamp !== undefined) lamps[i].intensity = Number(t.value);
+      else lamps[i].color = t.value;
+      apply({ lamps });
+    }
+  });
+  panel.addEventListener('click', (e) => {
+    const d = e.target.dataset || {};
+    if (d.preset) apply({ ...LIGHT_PRESETS[d.preset], lamps: viewer.light.lamps });
+    else if (d.lampRemove !== undefined) { const L = viewer.removeLamp(Number(d.lampRemove)); save(L); show(L); }
+  });
+  $('#lamp-add').onclick = () => { const L = viewer.addLamp(); save(L); show(L); };
+  $('#t-light').onclick = (e) => {
+    const on = !e.target.classList.contains('on');
+    e.target.classList.toggle('on', on);
+    panel.hidden = !on;
+    viewer.showHandles(on);
+  };
+}

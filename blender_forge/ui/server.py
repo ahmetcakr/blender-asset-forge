@@ -246,7 +246,9 @@ def make_handler(app, port):
                     fh.write(raw)
                 note = (data.get('description') or '').strip()
                 project.say('user', note or '(reference image)')
-                app.agent_turn(project, prompt.first_message(note), first=True)
+                size = img.get('size')
+                size = tuple(int(v) for v in size[:2]) if isinstance(size, list) and len(size) >= 2 else None
+                app.agent_turn(project, prompt.first_message(note, size), first=True)
                 return self.send_json(project.detail())
 
             if parts == ['api', 'projects', 'open']:  # open an existing recipe or model file

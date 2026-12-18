@@ -153,6 +153,54 @@ def _size(lo, hi):
     return {'x': _r(d.x), 'y': _r(d.y), 'z': _r(d.z)}
 
 
+DARK_METAL = 0.15   # linear luminance; about sRGB #6c6c6c
+
+
+def _is_metal(m):
+    if m is None:
+        return False
+    if m.use_nodes and m.node_tree:
+        for n in m.node_tree.nodes:
+            if n.type == 'BSDF_PRINCIPLED':
+                return n.inputs['Metallic'].default_value > 0.5 or n.inputs['Metallic'].is_linked
+    return m.metallic > 0.5
+
+
+def dark_metal(meshes):
+    """Metal faces painted too dark. A metal's color is how much light it reflects, so dark
+    paint on metal renders near black under any light. Returns {'share', 'darkest', 'at'} or None:
+    share of the metal surface area below DARK_METAL, its darkest color (sRGB hex) and where."""
+    from .color import to_hex
+    total = dark = 0.0
+    worst, worst_at = None, None
+    for o in meshes:
+        me = o.data
+        metal = {i for i, m in enumerate(me.materials) if _is_metal(m)}
+        attr = me.color_attributes.get('Col')
+        if not metal or attr is None or attr.domain != 'CORNER':
+            continue
+        cols = [tuple(d.color) for d in attr.data]
+        mw = o.matrix_world
+        for poly in me.polygons:
+            if poly.material_index not in metal:
+                continue
+            idx = range(poly.loop_start, poly.loop_start + poly.loop_total)
+            r = sum(cols[i][0] for i in idx) / poly.loop_total
+            g = sum(cols[i][1] for i in idx) / poly.loop_total
+            b = sum(cols[i][2] for i in idx) / poly.loop_total
+            lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+            total += poly.area
+            if lum < DARK_METAL:
+                dark += poly.area
+                if worst is None or lum < worst[0]:
+                    worst, worst_at = (lum, (r, g, b)), mw @ poly.center
+    if total <= 0:
+        return None
+    return {'share': _r(dark / total, 3),
+            'darkest': to_hex(worst[1]) if worst else None,
+            'at': [_r(c) for c in worst_at] if worst_at else None}
+
+
 def stats(objects):
     """Everything worth knowing about a model, as plain JSON-able data.
 
@@ -194,7 +242,8 @@ def stats(objects):
                          for a in bpy.data.actions]
     out['images'] = [{'name': i.name, 'size': list(i.size)} for i in bpy.data.images
                      if i.type == 'IMAGE' and i.size[0] > 0]
-    out['floating'] = floating(meshes) if not arms else []
+    out['floating'] = floating(meshes)
+    out['dark_metal'] = dark_metal(meshes)
     return out
 
 
@@ -214,11 +263,11 @@ def check(st, rules):
 
     Rules: tris, verts, bones, materials (max numbers); size: {x|y|z: [min, max]}; weights (max
     bone weights per vertex, default 4, the glTF limit); origin: 'base' (bottom center at 0);
-    floating (max pieces hanging in the air, default 0; None turns the check off).
+    floating (max groups of parts hanging in the air; builds default to 0, None turns it off);
+    dark_metal (max share of metal surface painted too dark to reflect; builds default to 0.05).
     """
     rules = dict(rules or {})
     rules.setdefault('weights', 4)
-    rules.setdefault('floating', 0)
     res = []
 
     def add(name, ok, value, limit):
@@ -241,6 +290,17 @@ def check(st, rules):
             r['detail'] = '; '.join(
                 f'piece at ({c[0]:.2f}, {c[1]:.2f}, {c[2]:.2f}) m, {z["x"]:.2f} x {z["y"]:.2f} x {z["z"]:.2f} m'
                 for c, z in ((f['center'], f['size']) for f in fl[:8]))
+        res.append(r)
+    dm = st.get('dark_metal')
+    if rules.get('dark_metal') is not None and dm:
+        r = {'rule': 'dark_metal', 'ok': dm['share'] <= rules['dark_metal'], 'value': dm['share'],
+             'limit': f'<= {rules["dark_metal"]} of the metal surface painted darker than #6c6c6c'}
+        if not r['ok']:
+            at = dm['at']
+            r['detail'] = (f'darkest {dm["darkest"]} at ({at[0]:.2f}, {at[1]:.2f}, {at[2]:.2f}) m. A metal\'s '
+                           'color is how much light it reflects, so dark paint renders black. Paint metal '
+                           'light (dark steel #8a8f96 or lighter) and let the kind add the shine; a dark '
+                           'non-reflective part should be matte instead')
         res.append(r)
     if rules.get('origin') == 'base' and 'bounds' in st:
         lo, hi = st['bounds']['min'], st['bounds']['max']

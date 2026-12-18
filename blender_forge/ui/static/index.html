@@ -63,6 +63,26 @@
             <button id="t-figure" class="toggle on" title="1.8 m figure for scale">Figure</button>
             <button id="t-wire" class="toggle" title="Show triangles">Wire</button>
             <button id="t-reset" title="Reset the camera">Reset</button>
+            <button id="t-light" class="toggle" title="Light angle, ambient light, reflections, extra lights">Light</button>
+          </div>
+          <div id="light-panel" class="light-panel" hidden>
+            <p class="muted">Drag the sun or a lamp in the view to move it.</p>
+            <label>Sun direction <input type="range" data-light="sunAzimuth" min="0" max="360" step="1"><output></output></label>
+            <label>Sun height <input type="range" data-light="sunElevation" min="-90" max="90" step="1"><output></output></label>
+            <label>Sun <input type="range" data-light="sun" min="0" max="6" step="0.1"><input type="color" data-light="sunColor" title="Sun color"></label>
+            <label>Ambient <input type="range" data-light="ambient" min="0" max="4" step="0.05"><input type="color" data-light="ambientColor" title="Ambient color"></label>
+            <label>Reflections <input type="range" data-light="reflections" min="0" max="3" step="0.05"><output></output></label>
+            <label>Rim light <input type="range" data-light="rim" min="0" max="6" step="0.1"><input type="color" data-light="rimColor" title="Rim light color"></label>
+            <label>Fill light <input type="range" data-light="fill" min="0" max="4" step="0.1"><output></output></label>
+            <label class="check"><input type="checkbox" data-light="shadows"> Shadows</label>
+            <div class="lamps-head"><span>Lamps</span><button id="lamp-add" title="Add a lamp; drag it in the view">+ Add light</button></div>
+            <div id="lamp-list" class="lamp-list"></div>
+            <div class="row presets">
+              <button data-preset="studio">Studio</button>
+              <button data-preset="sunny">Sunny</button>
+              <button data-preset="dusk">Dusk</button>
+              <button data-preset="dark">Dark</button>
+            </div>
           </div>
           <div id="no-model" class="placeholder muted" hidden>No model yet.</div>
         </div>
@@ -120,6 +140,7 @@
         <option value="api">Claude API (API key, billed per use)</option>
       </select>
     </label>
+    <p id="new-hint" class="hint small" hidden></p>
     <p id="new-error" class="error small" hidden></p>
     <div class="row end">
       <button value="cancel" formnovalidate>Cancel</button>

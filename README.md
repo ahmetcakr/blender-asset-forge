@@ -8,9 +8,15 @@ Coding agents can write the geometry, but they can't see it. blender-forge close
 without opening Blender:
 
 - **build**: a recipe (a plain Python file) becomes a `.glb`.
-- **preview**: four views in one PNG, with a 1.8 m figure for scale, that an agent can read.
+- **preview**: six views in one PNG (with a 1.8 m figure for scale, a game-camera view from
+  above and close-ups of the details you name) that an agent can read.
 - **inspect**: real size in meters, triangles, materials, bones, weights, animations, textures.
 - **check**: budgets with an exit code, so CI fails when a model is too big or the wrong size.
+- **human base**: `f.human(...)` gives a rigged person (21 bones, five-finger hands, face, hair,
+  clothes) in an A-pose; a recipe changes the proportions and clothes and adds gear.
+- **metal, gloss and glow**: `part.material('metal' | 'polished' | 'shiny' | 'glow')` exports
+  standard glTF PBR and emissive materials; `blade()` makes honed edges. The preview renders such
+  models lit, with reflections, so the shine can be judged.
 
 The same recipe and seed always give the same bytes. Assets live in git as source, not as
 `.blend` files someone clicked together.
@@ -29,7 +35,7 @@ checks:
 preview: oil_barrel.png
 ```
 
-![Preview sheet: front and side views with a 1.8 m figure, and two 3/4 close-ups](docs/preview_sheet.png)
+![Preview sheet: front and side with a 1.8 m figure, a view from above, two 3/4 views and a close-up](docs/preview_sheet.png)
 
 ## The web app: from an image to a model
 
@@ -71,7 +77,7 @@ pipeline it has gaps:
 | Result | a scene shaped by many edits | a recipe file: diff it, review it, rebuild it |
 | Same input → same model | no | yes, byte for byte |
 | Size and budget checks | by eye | built in, with exit codes |
-| Agent sees the result | screenshots of the viewport | a fixed four-view sheet with a scale figure |
+| Agent sees the result | screenshots of the viewport | a fixed six-view sheet with a scale figure and close-ups |
 
 ## Install
 
@@ -122,7 +128,7 @@ reference: [blender_forge/skill/API.md](blender_forge/skill/API.md).
 
 ```
 forge build RECIPE [-o OUT.glb] [--preview [PNG]] [--seed N] [--param key=value]...
-forge preview RECIPE|MODEL [-o PNG] [--size PX] [--no-human]
+forge preview RECIPE|MODEL [-o PNG] [--size PX] [--no-human] [--look auto|pbr|flat]
 forge inspect RECIPE|MODEL
 forge check MODEL [--tris N] [--x|--y|--z MIN:MAX] [--bones N] [--materials N] [--origin base]
 forge convert RECIPE|MODEL [-o OUT.glb]
@@ -148,14 +154,14 @@ it, look at the preview, fix it, and repeat.
 ## Conventions
 
 - Units are meters, Z is up, and the front faces -Y. The origin is at the bottom center by default.
-- Colors are sRGB hex in recipes. They are stored linear as glTF `COLOR_0`, under one shared matte
-  material.
+- Colors are sRGB hex in recipes. They are stored linear as glTF `COLOR_0`. Every material uses
+  them as base color: one shared matte material by default, plus one per surface kind used.
 - Randomness comes only from `ctx.rng` / `ctx.random('salt')`.
 
 ## Tests
 
 ```bash
-python -m unittest discover -s tests -v    # runs the real CLI, Blender and the web server; ~30 s
+python -m unittest discover -s tests -v    # runs the real CLI, Blender and the web server; ~80 s
 ```
 
 ## Roadmap

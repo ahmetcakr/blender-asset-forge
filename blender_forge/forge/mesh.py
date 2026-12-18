@@ -73,20 +73,48 @@ def _signed_area(pts):
                for i in range(len(pts))) / 2
 
 
-def material():
-    """The one shared material: base color from the 'Col' attribute, matte, not metallic."""
-    m = bpy.data.materials.get(MATERIAL_NAME)
+# Surface kinds: (metallic, roughness). The color always comes from the 'Col' attribute.
+KINDS = {
+    'matte': (0.0, 0.9),       # stone, wood, cloth, skin, paint
+    'shiny': (0.0, 0.3),       # lacquer, gems, glass-like, wet
+    'metal': (1.0, 0.42),      # steel, iron, bronze, worn gold
+    'polished': (1.0, 0.18),   # mirror steel, bright gold, chrome
+    'glow': (0.0, 0.6),        # emissive: runes, lamps, crystals, magic (needs a glow color)
+}
+
+
+def material(kind='matte', glow=None, strength=3.0):
+    """The shared material of a surface kind, made once per file.
+
+    Base color comes from the vertex colors in every kind, so one mesh keeps its painting. 'glow'
+    also emits `glow` (hex) at `strength`: glTF has no per-vertex emission, so each glow color
+    is its own material (exported as emissive, which games read as light).
+    """
+    if kind not in KINDS:
+        raise ValueError(f"material kind must be one of {', '.join(KINDS)}, not {kind!r}")
+    if kind == 'glow':
+        if glow is None:
+            raise ValueError("material('glow') needs a glow color, e.g. glow='#66ccff'")
+        name = f'forge_glow_{_color.to_hex(_color.linear(glow))[1:]}_{strength:g}'
+    else:
+        name = MATERIAL_NAME if kind == 'matte' else f'forge_{kind}'
+    m = bpy.data.materials.get(name)
     if m:
         return m
-    m = bpy.data.materials.new(MATERIAL_NAME)
+    metallic, roughness = KINDS[kind]
+    m = bpy.data.materials.new(name)
     m.use_nodes = True
     nodes = m.node_tree.nodes
     bsdf = next(n for n in nodes if n.type == 'BSDF_PRINCIPLED')
-    bsdf.inputs['Roughness'].default_value = 0.9
-    bsdf.inputs['Metallic'].default_value = 0.0
+    bsdf.inputs['Roughness'].default_value = roughness
+    bsdf.inputs['Metallic'].default_value = metallic
     attr = nodes.new('ShaderNodeVertexColor')
     attr.layer_name = 'Col'
     m.node_tree.links.new(attr.outputs['Color'], bsdf.inputs['Base Color'])
+    m.metallic, m.roughness = metallic, roughness          # viewport and Workbench
+    if kind == 'glow':
+        bsdf.inputs['Emission Color'].default_value = _color.linear(glow)
+        bsdf.inputs['Emission Strength'].default_value = strength
     return m
 
 
@@ -182,6 +210,20 @@ class Part:
         self.verts = self.verts + [v for v in res['verts'] if v not in known]
         return self
 
+    def cut(self, at, normal=(0, 0, 1)):
+        """Slice the part with a plane through `at` facing `normal`, adding an edge loop there.
+
+        Shape and colors stay; it gives a straight border for paint_where(..., per='face'):
+        a hem, a cuff, a stripe, a waterline.
+        """
+        bm = self.mesh.bm
+        live = self._live()
+        res = bmesh.ops.bisect_plane(bm, geom=live + self.edges + self.faces, dist=1e-6,
+                                     plane_co=Vector(at), plane_no=Vector(normal))
+        known = set(live)
+        self.verts = live + [g for g in res['geom'] if isinstance(g, bmesh.types.BMVert) and g not in known]
+        return self
+
     # -- copies
     def copy(self):
         """A duplicate of this part (geometry and colors) as a new Part."""
@@ -210,6 +252,14 @@ class Part:
         for f in self.faces:
             for loop in f.loops:
                 loop[layer] = lin
+        return self
+
+    def material(self, kind, glow=None, strength=3.0):
+        """Give the part's faces a surface kind: 'matte' (default), 'shiny', 'metal', 'polished'
+        or 'glow' (with glow='#hex' and strength). Colors stay as painted."""
+        i = self.mesh._material_slot(kind, glow, strength)
+        for f in self.faces:
+            f.material_index = i
         return self
 
     def paint_where(self, color, test, per='corner'):
@@ -253,6 +303,14 @@ class Mesh:
         self.name = name
         self.bm = bmesh.new()
         self.layer = self.bm.loops.layers.float_color.new('Col')
+        self._materials = [('matte', None, 3.0)]   # slot 0: every face starts matte
+
+    def _material_slot(self, kind, glow, strength):
+        key = (kind, glow if kind == 'glow' else None, float(strength) if kind == 'glow' else 3.0)
+        material(*key)                      # validates the kind now, not at done()
+        if key not in self._materials:
+            self._materials.append(key)
+        return self._materials.index(key)
 
     def _part(self, verts, color):
         p = Part(self, verts)
@@ -299,10 +357,24 @@ class Mesh:
             res = bmesh.ops.create_uvsphere(self.bm, u_segments=segments or 8, v_segments=rings or 6,
                                             radius=1.0)
         else:
-            res = bmesh.ops.create_icosphere(self.bm, subdivisions=subdiv, radius=1.0)
+            res = {'verts': self._ico(subdiv)}
         s = Vector(scale if scale is not None else (1, 1, 1)) * radius
         bmesh.ops.transform(self.bm, matrix=_place(at, rot, None) @ _scale_matrix(s), verts=res['verts'])
         return self._part(res['verts'], color)
+
+    def _ico(self, subdiv):
+        """Unit ico sphere added to the mesh. Built in a scratch bmesh: in Blender 5.x
+        create_icosphere (subdivisions >= 2) frees every vertex reference to the bmesh it runs in,
+        which would leave earlier parts empty."""
+        tmp = bmesh.new()
+        try:
+            bmesh.ops.create_icosphere(tmp, subdivisions=subdiv, radius=1.0)
+            new = {v: self.bm.verts.new(v.co) for v in tmp.verts}
+            for f in tmp.faces:
+                self.bm.faces.new([new[v] for v in f.verts])
+            return list(new.values())
+        finally:
+            tmp.free()
 
     def torus(self, radius, thickness, at=(0, 0, 0), axis='Z', rot=None, segments=12, sides=6,
               color=DEFAULT_COLOR):
@@ -403,6 +475,81 @@ class Mesh:
         self.bm.faces.new(list(reversed(bot)))
         self.bm.faces.new(top)
         return self._part(bot + top, color)
+
+    def blade(self, outline, thickness=0.012, edge=0.012, spine=None, spine_thickness=None,
+              at=(0, 0, 0), rot=None, color='#aeb4ba', edge_color=None):
+        """A sharpened plate from a 2D outline [(u, v), ...] in the XZ plane (u = X, v = Z, the
+        flat side faces -Y): sword and axe blades, spearheads, knives, sickles, crescents.
+
+        The outline edge is sharp (zero thickness); `edge` m in from it the faces reach the full
+        `thickness`, so the bevel band catches light like a honed edge. `spine` marks a blunt
+        back: outline indices, or a test (u, v) -> bool; those points keep `spine_thickness`
+        (default: thickness). `thickness` may be a function (u, v) -> m to thin the tip.
+        The band is painted `edge_color` (default: a lighter `color`). Returns the Part; give it
+        .material('metal') or 'polished' so it shines.
+        """
+        pts = [tuple(map(float, p)) for p in outline]
+        if len(pts) < 3:
+            raise ValueError('blade outline needs at least 3 points')
+        flip = _signed_area(pts) < 0
+        if flip:
+            pts.reverse()
+        n = len(pts)
+        if spine is None:
+            back = set()
+        elif callable(spine):
+            back = {i for i, p in enumerate(pts) if spine(*p)}
+        else:
+            back = {(n - 1 - i) if flip else i for i in spine}
+        thick = thickness if callable(thickness) else (lambda u, v: thickness)
+        m = _place(at, rot, None) @ _PLANES['XZ']
+
+        def inner(i):  # point `edge` m inside the outline, along the corner bisector
+            a, b, c = Vector(pts[i - 1]), Vector(pts[i]), Vector(pts[(i + 1) % n])
+            d1, d2 = (b - a).normalized(), (c - b).normalized()
+            n1, n2 = Vector((-d1.y, d1.x)), Vector((-d2.y, d2.x))
+            bis = n1 + n2
+            if bis.length < 1e-6:
+                bis = n1
+            bis.normalize()
+            cos = max(bis.dot(n1), 0.35)
+            return b + bis * (edge / cos)
+
+        new = self.bm.verts.new
+        ring_f, ring_b, out_f, out_b = [], [], [], []
+        for i, (u, v) in enumerate(pts):
+            q = inner(i)
+            t = thick(q.x, q.y)
+            ring_f.append(new(m @ Vector((q.x, q.y, t / 2))))
+            ring_b.append(new(m @ Vector((q.x, q.y, -t / 2))))
+            if i in back:
+                st = spine_thickness if spine_thickness is not None else t
+                out_f.append(new(m @ Vector((u, v, st / 2))))
+                out_b.append(new(m @ Vector((u, v, -st / 2))))
+            else:
+                e = new(m @ Vector((u, v, 0.0)))
+                out_f.append(e)
+                out_b.append(e)
+        face = self.bm.faces.new
+        center = [face(ring_f), face(list(reversed(ring_b)))]
+        band = []
+        for i in range(n):
+            j = (i + 1) % n
+            band.append(face((out_f[i], out_f[j], ring_f[j], ring_f[i])))
+            band.append(face((out_b[j], out_b[i], ring_b[i], ring_b[j])))
+            if i in back and j in back:
+                band.append(face((out_f[j], out_f[i], out_b[i], out_b[j])))
+            elif i in back:
+                band.append(face((out_f[i], out_b[i], out_f[j])))
+            elif j in back:
+                band.append(face((out_f[j], out_b[i], out_b[j])))
+        verts = list(dict.fromkeys(ring_f + ring_b + out_f + out_b))
+        part = self._part(verts, color)
+        lin = _color.linear(edge_color or _color.shade(color, 1.25))
+        for f in band:
+            for loop in f.loops:
+                loop[self.layer] = lin
+        return part
 
     def sweep(self, path, profile, color=DEFAULT_COLOR, scales=None, closed=False, caps=True):
         """Sweep a closed 2D profile [(x, y), ...] along a 3D path [(x, y, z), ...].
@@ -630,7 +777,8 @@ class Mesh:
         if attr is not None:
             me.color_attributes.active_color = attr
             me.color_attributes.render_color_index = me.color_attributes.active_color_index
-        me.materials.append(material())
+        for key in self._materials:
+            me.materials.append(material(*key))
         if smooth_angle is None:
             me.shade_flat()
         else:

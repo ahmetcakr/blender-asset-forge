@@ -63,9 +63,11 @@ def bake(obj):
 
 
 def set_origin(obj, mode):
-    """mode 'base': origin at the bottom center; 'center': at the bounding box center; 'keep'."""
+    """mode 'base': origin at the bottom center; 'center': at the bounding box center; 'keep'.
+
+    Returns how far the geometry moved (a Vector), or None when it did not."""
     if mode == 'keep' or obj.type != 'MESH' or not obj.data.vertices:
-        return
+        return None
     vs = [v.co for v in obj.data.vertices]
     lo = Vector((min(v.x for v in vs), min(v.y for v in vs), min(v.z for v in vs)))
     hi = Vector((max(v.x for v in vs), max(v.y for v in vs), max(v.z for v in vs)))
@@ -75,6 +77,34 @@ def set_origin(obj, mode):
     elif mode != 'center':
         raise ValueError(f"origin must be 'base', 'center' or 'keep', not {mode!r}")
     obj.data.transform(Matrix.Translation(-c))
+    return c
+
+
+def with_children(objects):
+    """The objects and everything parented under them (a rig's meshes), in a stable order."""
+    out = []
+    for o in objects:
+        for x in [o] + sorted(o.children_recursive, key=lambda c: c.name):
+            if x not in out:
+                out.append(x)
+    return out
+
+
+def set_rig_origin(arm, mode):
+    """set_origin for an armature: move the whole rig so its meshes' bottom center is at 0."""
+    if mode == 'keep':
+        return None
+    from .measure import world_bounds
+    b = world_bounds(with_children([arm]))
+    if b is None:
+        return None
+    lo, hi = b
+    c = (lo + hi) / 2
+    if mode == 'base':
+        c.z = lo.z
+    arm.location -= c
+    bpy.context.view_layer.update()
+    return c
 
 
 def export_glb(objects, path):

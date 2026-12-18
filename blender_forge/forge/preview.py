@@ -1,11 +1,13 @@
-"""Preview sheet: four views of the model in one PNG, so an agent (or a person) can look at it.
+"""Preview sheet: six views of the model in one PNG, so an agent (or a person) can look at it.
 
-Layout (each tile `size` px):
-    top-left: front (orthographic) with a 1.8 m human figure for scale
-    top-right: right side (orthographic) with the same figure
-    bottom-left: front-left 3/4 close-up (perspective)
-    bottom-right: back-right 3/4 close-up (perspective)
-The ground is a 1 m checkerboard. Workbench renders, so it is fast and needs no GPU setup.
+Layout (3 x 2 tiles, each `size` px):
+    top row:    front (orthographic) with a 1.8 m figure | right side (orthographic) with the
+                figure | from above, like a game camera (perspective)
+    bottom row: front-left 3/4 | back-right 3/4 | close-up of the focus points (perspective)
+The close-up shows META['focus'] (up to four points, then in a 2 x 2 grid) or, by default, the
+top quarter of the model (a character's head). The ground is a 1 m checkerboard. Matte models
+render with Workbench (fast, outlined); models with metal, gloss or glow render with EEVEE under
+a studio HDRI, so reflections and light show.
 """
 
 import math
@@ -31,6 +33,11 @@ def _helper_material(name, hex_color):
     m.use_nodes = True
     bsdf = next(n for n in m.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
     bsdf.inputs['Base Color'].default_value = linear(hex_color)
+    bsdf.inputs['Roughness'].default_value = 0.85
+    if not any(n.type == 'VERTEX_COLOR' for n in m.node_tree.nodes):   # checkerboard in the PBR look
+        vc = m.node_tree.nodes.new('ShaderNodeVertexColor')
+        vc.layer_name = 'Col'
+        m.node_tree.links.new(vc.outputs['Color'], bsdf.inputs['Base Color'])
     return m
 
 
@@ -101,6 +108,69 @@ def _setup_render(size, color_type):
     s.display.render_aa = '8'
 
 
+def _wants_pbr(objects):
+    """Does the model have metal, gloss or glow that only a PBR render shows?"""
+    for o in objects:
+        if o.type != 'MESH':
+            continue
+        for m in o.data.materials:
+            if not (m and m.use_nodes):
+                continue
+            for n in m.node_tree.nodes:
+                if n.type != 'BSDF_PRINCIPLED':
+                    continue
+                ins = n.inputs
+                if (ins['Metallic'].default_value > 0.05 or ins['Metallic'].is_linked
+                        or ins['Roughness'].default_value < 0.5
+                        or ins['Emission Strength'].default_value > 0.0):
+                    return True
+    return False
+
+
+def _setup_eevee(size):
+    """PBR look: a CC0 interior HDRI (bundled with Blender; FORGE_HDRI picks another) lights and reflects, the background
+    stays the plain preview grey, and a sun gives shadows. Returns objects to remove after."""
+    s = bpy.context.scene
+    s.render.engine = 'BLENDER_EEVEE'
+    s.render.resolution_x = s.render.resolution_y = size
+    s.render.resolution_percentage = 100
+    s.render.film_transparent = False
+    s.render.image_settings.file_format = 'PNG'
+    s.view_settings.view_transform = 'AgX'     # bright glow keeps its hue instead of clipping white
+    s.view_settings.look = 'None'
+    s.view_settings.exposure = 0.0
+    s.eevee.taa_render_samples = 16
+    world = bpy.data.worlds.new('forge_preview_world')
+    if not world.node_tree:
+        world.use_nodes = True
+    nt = world.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new('ShaderNodeOutputWorld')
+    env = nt.nodes.new('ShaderNodeTexEnvironment')
+    hdri = os.path.join(bpy.utils.system_resource('DATAFILES', path='studiolights/world'),
+                        os.environ.get('FORGE_HDRI', 'interior.exr'))
+    env.image = bpy.data.images.load(hdri, check_existing=True)
+    light = nt.nodes.new('ShaderNodeBackground')
+    light.inputs['Strength'].default_value = 0.8
+    plain = nt.nodes.new('ShaderNodeBackground')
+    plain.inputs['Color'].default_value = (*BACKGROUND, 1.0)
+    path = nt.nodes.new('ShaderNodeLightPath')
+    mix = nt.nodes.new('ShaderNodeMixShader')
+    nt.links.new(env.outputs['Color'], light.inputs['Color'])
+    nt.links.new(path.outputs['Is Camera Ray'], mix.inputs['Fac'])
+    nt.links.new(light.outputs['Background'], mix.inputs[1])
+    nt.links.new(plain.outputs['Background'], mix.inputs[2])
+    nt.links.new(mix.outputs['Shader'], out.inputs['Surface'])
+    old_world = s.world
+    s.world = world
+    sun = bpy.data.objects.new('forge_sun', bpy.data.lights.new('forge_sun', 'SUN'))
+    sun.data.energy = 1.6
+    sun.data.angle = math.radians(8)
+    sun.rotation_euler = (math.radians(50), math.radians(-25), math.radians(-30))
+    s.collection.objects.link(sun)
+    return [sun], (old_world, world)
+
+
 def _camera():
     cam = bpy.data.objects.new('forge_camera', bpy.data.cameras.new('forge_camera'))
     bpy.context.scene.collection.objects.link(cam)
@@ -132,8 +202,51 @@ def layout(objects):
     bpy.context.view_layer.update()
 
 
-def render_sheet(objects, out_path, size=512, human=True):
-    """Render the four-view sheet of `objects` to out_path (PNG). Returns the path."""
+def _world_points(objects):
+    from .measure import _Evaluated
+    pts = []
+    for o in objects:
+        if o.type == 'MESH':
+            mw = o.matrix_world
+            with _Evaluated(o) as me:
+                pts.extend(mw @ v.co for v in me.vertices)
+    return pts
+
+
+def _default_focus(objects, lo, hi):
+    """The top quarter of the model: a character's head and shoulders, a barrel's rim."""
+    dims = hi - lo
+    band = [p for p in _world_points(objects) if p.z >= hi.z - 0.25 * dims.z]
+    if not band:
+        return [((lo + hi) / 2, max(dims.length / 2, 0.05))]
+    blo = Vector((min(p.x for p in band), min(p.y for p in band), min(p.z for p in band)))
+    bhi = Vector((max(p.x for p in band), max(p.y for p in band), max(p.z for p in band)))
+    return [((blo + bhi) / 2, max((bhi - blo).length / 2, 0.08 * dims.length, 0.03))]
+
+
+def parse_focus(spec, shift=None):
+    """META['focus'] -> [(Vector, radius)]: items are (x, y, z, radius) or {'at': (x, y, z),
+    'size': radius}, in the recipe's coordinates; `shift` is what set_origin moved the model by."""
+    out = []
+    for item in (spec or [])[:4]:
+        if isinstance(item, dict):
+            at, r = item['at'], item.get('size', 0.15)
+        else:
+            at, r = item[:3], (item[3] if len(item) > 3 else 0.15)
+        v = Vector(at)
+        if shift is not None:
+            v -= shift
+        out.append((v, max(float(r), 0.01)))
+    return out
+
+
+def render_sheet(objects, out_path, size=512, human=True, focus=None, look='auto'):
+    """Render the six-view sheet of `objects` to out_path (PNG). Returns the path.
+
+    focus: [(Vector, radius)] for the close-up tile (see parse_focus); None = top quarter.
+    look: 'auto' (PBR with reflections when the model has metal, gloss or glow, else the fast
+    flat look), 'pbr' or 'flat'.
+    """
     b = world_bounds(objects)
     if b is None:
         raise ValueError('nothing to preview: no mesh vertices')
@@ -155,7 +268,12 @@ def render_sheet(objects, out_path, size=512, human=True):
     ground = _ground(glo, ghi, floor)
     bpy.context.view_layer.update()
 
-    _setup_render(size, color_type)
+    pbr = look == 'pbr' or (look == 'auto' and _wants_pbr(objects))
+    extra, worlds = [], None
+    if pbr:
+        extra, worlds = _setup_eevee(size)
+    else:
+        _setup_render(size, color_type)
     cam = _camera()
     tmp = tempfile.mkdtemp(prefix='forge_preview_')
     paths = []
@@ -203,31 +321,75 @@ def render_sheet(objects, out_path, size=512, human=True):
     radius = max(dims.length / 2, 0.05)
     dist = radius / math.sin(cam.data.angle / 2) * 1.05
     cam.data.clip_start = max(0.001, dist * 0.01)
-    for name, d in (('front34', Vector((-1.0, -1.35, 0.8))), ('back34', Vector((1.1, 1.3, 0.65)))):
+    for name, d in (('front34', Vector((-1.0, -1.35, 0.8))), ('back34', Vector((1.1, 1.3, 0.65))),
+                    ('above', Vector((-0.75, -1.1, 1.75)))):
         cam.location = center + d.normalized() * dist
         _aim(cam, center)
         shot(name)
 
-    for o in (fig_front, fig_side, ground, cam):
+    # Close-ups of the focus points: one per tile, two tall halves, or a 2 x 2 grid.
+    # Two points get two tall half tiles side by side.
+    points = focus or _default_focus(objects, lo, hi)
+    sub = size if len(points) == 1 else size // 2
+    tall = len(points) == 2
+    rs = bpy.context.scene.render
+    rs.resolution_x, rs.resolution_y = (sub, size) if tall else (sub, sub)
+    half = math.atan(math.tan(cam.data.angle / 2) * (0.5 if tall else 1.0))  # narrower side
+    look = Vector((-0.8, -1.3, 0.75)).normalized()
+    for k, (at, r) in enumerate(points):
+        d = r / math.sin(half) * 1.1
+        cam.data.clip_start = max(0.001, d * 0.01)
+        cam.location = at + look * d
+        _aim(cam, at)
+        shot(f'focus{k}')
+
+    for o in (fig_front, fig_side, ground, cam, *extra):
         if o is not None:
             bpy.data.objects.remove(o, do_unlink=True)
+    if worlds:
+        bpy.context.scene.world = worlds[0]
+        bpy.data.worlds.remove(worlds[1])
 
-    tiles = []
-    for p in paths:
+    def load(p):
         img = bpy.data.images.load(p)
-        a = np.empty(size * size * 4, dtype=np.float32)
+        w, h = img.size
+        a = np.empty(w * h * 4, dtype=np.float32)
         img.pixels.foreach_get(a)
-        tiles.append(a.reshape(size, size, 4))
         bpy.data.images.remove(img)
         os.remove(p)
-    os.rmdir(tmp)
-    for t in tiles:  # thin dark frame around each tile
+        return a.reshape(h, w, 4)
+
+    def frame(t):  # thin dark frame around each tile
         t[:2, :, :3] = t[-2:, :, :3] = t[:, :2, :3] = t[:, -2:, :3] = 0.1
-    top_row = np.concatenate([tiles[0], tiles[1]], axis=1)
-    bottom_row = np.concatenate([tiles[2], tiles[3]], axis=1)
+        return t
+
+    views = [frame(load(p)) for p in paths[:5]]
+    closeups = [frame(load(p)) for p in paths[5:]]
+    os.rmdir(tmp)
+    def pad(t):  # odd sizes: fill up to a full tile
+        if t.shape[:2] == (size, size):
+            return t
+        full = np.ones((size, size, 4), dtype=np.float32)
+        full[..., :3] = BACKGROUND
+        full[:t.shape[0], :t.shape[1]] = t
+        return full
+
+    if len(closeups) == 1:
+        detail = closeups[0]
+    elif len(closeups) == 2:
+        detail = pad(np.concatenate(closeups, axis=1))
+    else:
+        blank = np.ones((sub, sub, 4), dtype=np.float32)
+        blank[..., :3] = BACKGROUND
+        cells = closeups + [frame(blank.copy()) for _ in range(4 - len(closeups))]
+        # Blender rows start at the bottom: first two points go in the upper half
+        detail = pad(np.concatenate([np.concatenate(cells[2:4], axis=1), np.concatenate(cells[0:2], axis=1)], axis=0))
+    front, side, front34, back34, above = views
+    top_row = np.concatenate([front, side, above], axis=1)
+    bottom_row = np.concatenate([front34, back34, detail], axis=1)
     sheet = np.concatenate([bottom_row, top_row], axis=0)  # Blender images start at the bottom row
 
-    img = bpy.data.images.new('forge_sheet', size * 2, size * 2, alpha=False)
+    img = bpy.data.images.new('forge_sheet', size * 3, size * 2, alpha=False)
     img.pixels.foreach_set(sheet.ravel())
     out_path = os.path.abspath(out_path)
     os.makedirs(os.path.dirname(out_path), exist_ok=True)

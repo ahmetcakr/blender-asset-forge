@@ -196,6 +196,8 @@ def _main(argv=None):
     def preview_opts(sp):
         sp.add_argument('--size', type=int, default=512, help='pixels per view (default 512)')
         sp.add_argument('--no-human', action='store_true', help='leave out the 1.8 m figure')
+        sp.add_argument('--look', choices=['auto', 'pbr', 'flat'], default='auto',
+                        help='auto: lit with reflections when the model has metal, gloss or glow')
 
     b = sub.add_parser('build', help='run a recipe and export a .glb')
     b.add_argument('recipe')
@@ -205,7 +207,7 @@ def _main(argv=None):
     recipe_opts(b)
     preview_opts(b)
 
-    v = sub.add_parser('preview', help='render a four-view sheet of a recipe or model file')
+    v = sub.add_parser('preview', help='render a six-view sheet of a recipe or model file')
     v.add_argument('input', help='recipe .py, or .glb/.gltf/.fbx/.obj')
     v.add_argument('-o', '--out', help='output .png (default: <input name>.png here)')
     recipe_opts(v)
@@ -281,7 +283,7 @@ def _main(argv=None):
     if a.cmd == 'build':
         out = a.out or f'{stem(a.recipe)}.glb'
         args.update(recipe=os.path.abspath(a.recipe), out=os.path.abspath(out), size=a.size,
-                    human=not a.no_human)
+                    human=not a.no_human, look=a.look)
         if a.preview is not None:
             args['preview'] = os.path.abspath(a.preview or os.path.splitext(out)[0] + '.png')
         res = run(args, a.blender, a.verbose)
@@ -299,7 +301,7 @@ def _main(argv=None):
     if a.cmd == 'preview':
         out = a.out or f'{stem(a.input)}.png'
         args.update(input=os.path.abspath(a.input), out=os.path.abspath(out), size=a.size,
-                    human=not a.no_human)
+                    human=not a.no_human, look=a.look)
         res = run(args, a.blender, a.verbose)
         print(json.dumps(res, indent=2) if a.json else res['preview'])
         return 0

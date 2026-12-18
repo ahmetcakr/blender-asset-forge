@@ -12,6 +12,7 @@ META = {
     'seed': 0,                          # default seed; --seed overrides it
     'params': {'paint': '#2f4f74'},     # tweakable with --param paint=#7a2a1a (type of the default)
     'budget': {'tris': 900, 'size': {'z': [0.85, 0.92]}},   # checked on every build
+    'focus': [(0, 0, 0.88, 0.2)],      # close-ups in the preview: (x, y, z, radius), up to 4
 }
 
 def build(ctx):
@@ -21,6 +22,15 @@ def build(ctx):
 ```
 
 `budget` may also be a function of the params: `'budget': lambda p: {'size': {'z': [p.h - .02, p.h + .02]}}`.
+
+`focus` picks what the preview's close-up tile shows, in the recipe's coordinates (the same ones
+you build in). Without it the close-up shows the top quarter of the model. Point it at the
+details that matter: a character's head, a hand and a foot; a weapon's grip; a door's handle.
+It may be a function of the params too.
+
+Budget keys: `tris`, `verts`, `bones`, `materials` (maxima), `size` (`{axis: [min, max]}`),
+`weights` (bone weights per vertex, default 4), `floating` (groups of parts hanging in the air,
+default 0; `None` turns the check off for models whose parts really are apart).
 
 ## Conventions
 
@@ -58,6 +68,7 @@ center instead of the middle.
 | `lathe(profile, segments=12, at, axis='Z', rot, color, colors=None, caps=True, angle=360)` | spin `[(radius, height), ...]` bottom to top; radius 0 makes a pole; `colors` = one per band |
 | `extrude(shape, depth, at, plane='XY', rot, color, anchor='center', top_scale=1)` | prism from a 2D polygon (concave ok). `plane='XZ'`: drawn as seen from the front, thickness along Y. `'YZ'`: seen from the side |
 | `sweep(path, profile, color, scales=None, closed=False, caps=True)` | closed 2D profile swept along a 3D path; `scales` tapers per point |
+| `blade(outline, thickness=0.012, edge=0.012, spine=None, spine_thickness=None, at, rot, color, edge_color=None)` | **sharpened plate** from a 2D outline drawn as seen from the front (u = X, v = Z): sword, axe and knife blades, spearheads, sickles, crescents. The outline is a sharp edge; `edge` m inside, the plate reaches `thickness` (a number or `fn(u, v)` to thin the tip). `spine` (outline indices or `fn(u, v) -> bool`) keeps a blunt back. The honed band is painted `edge_color` (default: lighter). Give it `.material('polished')` |
 | `skin(nodes, links, color, subdiv=1, smooth=0)` | **one seamless organic surface** around a stick figure: people, animals, monsters, trees, roots. `nodes = {name: ((x, y, z), radius)}` (radius or `(rx, ry)`), `links = [(a, b, color), ...]`. Each face takes the color of the link it wraps. `subdiv` 0 boxy, 1 low-poly round, 2 smooth (4× tris); `smooth` 0..1 rounds branch joints |
 
 `axis` is `'X'`, `'Y'`, `'Z'`, `'-Z'`, ... or a vector.
@@ -78,16 +89,55 @@ All return the part, so calls chain: `m.box(...).rotate((0, 0, 15)).jitter(0.005
 | `copy()` | duplicate (geometry and colors) as a new Part |
 | `mirror(axis='X', about=0)` | mirrored copy across the plane `axis = about` |
 | `paint(color)` | flat color |
+| `material(kind, glow=None, strength=3.0)` | surface kind of the part's faces; see Surfaces below |
 | `gradient(start, end, axis='Z')` | color ramp along an axis |
+| `cut(at, normal=(0, 0, 1))` | slice with a plane, adding an edge loop: then `paint_where(..., per='face')` paints a straight border (hems, cuffs, stripes, waterlines) |
 | `paint_where(color, test, per='corner')` | paint where `test(Vector) -> bool`: collars, cuffs, belts, soles, hairlines. `per='face'` for crisp blocky borders |
 | `bounds()`, `center` | `(min, max)` Vectors, center Vector |
 
 `m.all` is the whole mesh as one Part.
 
-## People, animals and creatures
+## People: the human base
 
-Never build a body from separate boxes and cylinders: it reads as a mannequin of tubes. Use one
-`skin()` for the whole body (torso, neck, arms, hands, legs, feet, tail), so limbs flow into the
+For a person, start from `f.human`: a seamless body with five-finger hands, a face, hair and
+clothes, in an A-pose, with a 21-bone rig and weights. Change its parameters, add gear, rig it.
+
+```python
+h = f.human(m, height=1.75, body='male', build=1.0, skin='#d9a27c', top='#4f7a32',
+            sleeves='short', bottom='#3d5878', legs='long', shoes='#5a4636', hair='#5a3a22',
+            hair_style='short', eyes='#3b4a58', fingers=True)
+m.box((0.04, 0.6, 0.04), at=h.joints['hand_end.R'], color='#888888')   # gear goes on joints
+m.weather(ctx.rng, edge_wear=0.04, cavity=0.25, ground_ao=0.2, face_jitter=0.02)
+return h.rig(m.done(smooth_angle=55))      # return the rig: the mesh comes with it
+```
+
+| Parameter | Values |
+|---|---|
+| `height` | the exact top of the head, hair included (m) |
+| `body` | `'male'`, `'female'` (shoulders, waist, hips) |
+| `build` | girth: 0.85 slim .. 1.25 heavy |
+| `sleeves` | `'short'`, `'long'`, `'none'` |
+| `legs` | `'long'`, `'shorts'` |
+| `hair_style` | `'short'`, `'long'`, `'bald'` |
+| `fingers` | `False` gives mitten hands (fewer triangles) |
+
+- `h.joints[name]` is a Vector: `pelvis`, `belly`, `chest`, `collar`, `neck`, `head_core`,
+  `head_top`, and per side (`.L` is +X, the character's left; `.R` is -X) `shoulder`, `elbow`,
+  `wrist`, `palm` (with fingers), `hand_end`, `hip`, `knee`, `ankle`, `ball`, `toe`.
+- `h.body` (the skin) and `h.head` are Parts: `paint_where` on them for patterns, belts,
+  stripes, beards.
+- Gear must cut into the body (the `floating` check), and `h.rig()` weights it to the nearest
+  bones, so a sword at the hand follows the hand. Rig last, after all geometry.
+- Bones: `hips`, `spine`, `chest`, `neck`, `head`, and per side `shoulder`, `upper_arm`,
+  `forearm`, `hand`, `thigh`, `shin`, `foot`, `toe` (`.L` / `.R`).
+- Clothes beyond the base (coats, skirts, armor, hats) are your own parts on top: `lathe` for
+  skirts and hats, `skin` for coats and sleeves, `extrude` for plates.
+
+## Animals, creatures and custom bodies
+
+For people, use the human base above. For everything else that lives (animals, monsters, odd
+silhouettes): never build a body from separate boxes and cylinders, it reads as a mannequin of
+tubes. Use one `skin()` for the whole body (torso, neck, arms, hands, legs, feet, tail), so limbs flow into the
 torso. Garment colors go on the links; `paint_where` adds hems and cuffs. The head is a scaled
 `sphere` (it holds a face better), with small boxes or spheres for eyes, brows, nose, ears and
 hair.
@@ -106,6 +156,7 @@ spot when a group of parts has no contact chain down to the ground.
   only when asked.
 - Put a node at every place the outline changes: sleeve ends, wrist, knee, cuff, ankle, toe.
 - Mirror by building both sides in a loop over `s in (1, -1)`.
+- Set `META['focus']` on the head, a hand and a foot, and check those close-ups every build.
 
 ```python
 nodes = {'pelvis': ((0, 0, 0.97), 0.13), 'belly': ((0, 0, 1.13), 0.135),
@@ -140,6 +191,38 @@ return m.done(smooth_angle=55)
 
 Animals: the same idea, with a horizontal spine (`hips` → `chest` → `neck` → `head` → `snout`),
 four legs hanging from it and a `tail` chain.
+
+## Surfaces: metal, gloss and glow
+
+Color is always the painted vertex color. `part.material(kind)` sets how the surface reacts to
+light, and it exports as a standard glTF PBR material that game engines read:
+
+| Kind | Use for | metallic / roughness |
+|---|---|---|
+| `'matte'` (default) | stone, wood, cloth, skin, paint | 0 / 0.9 |
+| `'shiny'` | lacquer, gems, glass-like, wet, enamel | 0 / 0.3 |
+| `'metal'` | steel, iron, bronze, worn gold | 1 / 0.42 |
+| `'polished'` | blade steel, bright gold, chrome, mirrors | 1 / 0.18 |
+| `'glow'` | runes, lamps, crystals, magic, screens: also `glow='#hex'`, `strength` (1.5–3) | 0 / 0.6 + emissive |
+
+- Paint metal parts in their own color: steel `#c9cfd6`, iron `#8a8f96`, gold `#d8a93e`, bronze
+  `#b07a45`, copper `#c47a52`. The kind adds the shine, the color stays.
+- **Never paint metal dark.** A metal's color is how much light it reflects: `#4a4f57` reflects
+  7 % and renders black in every light. Dark steel, gunmetal and blackened iron are `#8a8f96`
+  or lighter with `'metal'` (rougher reads darker); a truly dull dark part is `'matte'`. Builds
+  fail the `dark_metal` check when more than 5 % of the metal surface is darker than `#6c6c6c`.
+- Paint a glowing part in a darker version of its glow color, not white, or it reads as a white
+  lamp. Each glow color is its own material, so keep to a few.
+- Every kind adds a material: a weapon may have 3–5, a prop 1–3.
+- The preview switches to a lit, reflective render by itself as soon as the model has metal,
+  gloss or glow, so you can judge the shine (`--look flat` to compare with the plain look).
+
+```python
+blade = m.blade(outline, thickness=0.008, edge=0.009, spine=back_indices, color='#c9cfd6')
+blade.material('polished')
+m.box((0.006, 0.0016, 0.016), at=(x, -0.0036, z), color='#2fb6ff').material('glow', glow='#2fb6ff', strength=1.6)
+guard.material('metal')
+```
 
 ## Mesh: finishing
 

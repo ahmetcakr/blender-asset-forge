@@ -27,16 +27,23 @@ source of truth: commit it next to the `.glb` it builds.
 | Tile | View |
 |---|---|
 | top-left | front (orthographic), with a 1.8 m figure |
-| top-right | right side (orthographic), with the figure |
-| bottom-left | front-left 3/4 close-up |
-| bottom-right | back-right 3/4 close-up |
+| top-middle | right side (orthographic), with the figure |
+| top-right | from above, the way a game camera sees it |
+| bottom-left | front-left 3/4 |
+| bottom-middle | back-right 3/4 |
+| bottom-right | close-up of `META['focus']` (two side by side, three or four in a 2 x 2 grid); by default the top quarter |
 
-The ground is a 1 m checkerboard. Check:
+The ground is a 1 m checkerboard. Models with metal, gloss or glow render lit with reflections;
+the rest render flat with outlines. Check:
 
 - **Scale** against the figure. Is it the size it is in real life?
 - **Silhouette** first, details second. Read it at the size the player sees it.
-- **Floating or sunken parts**: gaps between pieces, parts poking through each other.
+- **Floating or sunken parts**: gaps between pieces, parts poking through each other. Look at
+  the view from above and the close-ups: a gap under a chin only shows there.
+- **Close-ups**: faces, hands, joints and small parts must hold up there too, not only from afar.
 - **Front**: does it face -Y (toward the front view)?
+- **Shine**: steel and gold must look like metal, not grey or brown paint; glow must keep its
+  hue. If they look dull, the part lacks `material(...)`.
 - **Color**: readable from a distance. Weathering should be subtle; patches must not look like
   camouflage blocks.
 
@@ -48,8 +55,16 @@ The ground is a 1 m checkerboard. Check:
 - Spend triangles on the silhouette. Flat faces and vertex colors carry the rest. Typical
   budgets: small prop 100–600, large prop 500–2000, weapon 200–800, character 1500–4000,
   hero piece up to 5000.
-- People, animals and creatures are one `skin()` body plus a sphere head, never stacked boxes
-  and cylinders (see "People, animals and creatures" in API.md).
+- People start from `f.human` (rigged, five fingers, face, clothes). Animals and creatures are
+  one `skin()` body plus a sphere head. Never stacked boxes and cylinders (see API.md).
+- **Working from a reference image**: measure proportions in its pixels before writing any
+  number (blade width : length, guard span : blade width, head : body). Write the ratios in a
+  comment and keep them; then compare the preview with the image side by side. Do not trim a
+  stylized item to real-world size: a fantasy greatsword whose blade is as wide as a hand stays
+  that wide. A tiny reference (an inventory icon) shows only the silhouette and colors; say so,
+  and ask for a larger one if details matter.
+- Weapons and tools: blades come from `blade()` (sharp edge, thick middle), never from a flat
+  box. Metal parts get `material('metal')` or `'polished'`, gems `'shiny'`, magic `'glow'`.
 - Build from overlapping closed parts. Weld (`merge`) only when parts must share a surface.
 - Make variants with `params` (color, size, damage) instead of copying recipes.
 - Paint first, then `blotches`, then `weather` once, then `done()`.
@@ -59,7 +74,7 @@ The ground is a 1 m checkerboard. Check:
 ## Commands
 
 ```
-forge build RECIPE [-o OUT.glb] [--preview [PNG]] [--seed N] [--param k=v]... [--size PX] [--no-human]
+forge build RECIPE [-o OUT.glb] [--preview [PNG]] [--seed N] [--param k=v]... [--size PX] [--no-human] [--look auto|pbr|flat]
 forge preview RECIPE|MODEL [-o PNG]       # also works on .glb .gltf .fbx .obj from anywhere
 forge inspect RECIPE|MODEL                # size, tris, materials, bones, weights, animations, images
 forge check MODEL [--tris N] [--x|--y|--z MIN:MAX] [--bones N] [--materials N] [--origin base]
@@ -77,5 +92,7 @@ when a budget check fails.
 - *`floating` fails*: a group of parts hangs in the air at the place it names (a head above
   its neck, a strap beside a wrist). Push the part into what holds it; it must cut in, not just
   touch. Things that really are apart and off the ground can set `'floating': None` in the budget.
+- *`dark_metal` fails*, or metal looks black in the preview: the metal is painted dark. Paint it
+  light (`#8a8f96` or more) and keep `'metal'`, or make the part `'matte'`.
 - *Imported models look huge*: many packs are not in meters, and some games scale models at load.
   `inspect` reports what is in the file. Say so instead of guessing.

@@ -68,7 +68,8 @@ class ForgeTest(unittest.TestCase):
                 for c in res['checks']:
                     self.assertTrue(c['ok'], c)
                 self.assertGreater(res['stats']['tris'], 0)
-                self.assertEqual(res['stats']['materials'], ['forge_vertex_color'])
+                self.assertTrue(all(n.startswith('forge_') for n in res['stats']['materials']),
+                                res['stats']['materials'])
                 self.assertTrue(os.path.getsize(glb) > 0)
 
     def test_every_modeling_call(self):
@@ -152,10 +153,96 @@ class ForgeTest(unittest.TestCase):
         self.assertEqual(code, 0, stdout)
         self.assertIn('ok   floating   0', stdout)
 
+    def test_human_base_and_rig(self):
+        """f.human builds a rigged body; posing a bone moves that arm (and the gear in its hand)."""
+        recipe = os.path.join(ROOT, 'tests', 'recipes', 'posed_human.py')
+        sizes, tris = {}, {}
+        for flag in ('false', 'true'):
+            _, stdout, _ = forge('--json', 'build', recipe, '-o', self.out(f'h_{flag}.glb'),
+                                 '--param', f'raise_arm={flag}')
+            res = json.loads(stdout)
+            st = res['stats']
+            self.assertEqual(st['bones'], 21)
+            self.assertLessEqual(st['max_weights_per_vertex'], 2)
+            self.assertEqual(st['floating'], [])
+            self.assertTrue(all(c['ok'] for c in res['checks']), res['checks'])
+            sizes[flag], tris[flag] = st['size'], st['tris']
+        self.assertAlmostEqual(sizes['false']['z'], 1.8, delta=0.005)    # height is exact
+        self.assertGreater(abs(sizes['true']['y'] - sizes['false']['y']), 0.2)   # the arm swung
+        _, stdout, _ = forge('--json', 'inspect', self.out('h_true.glb'))
+        self.assertEqual(json.loads(stdout)['stats']['bones'], 21)     # the rig is in the file
+        _, stdout, _ = forge('--json', 'build', recipe, '-o', self.out('mitt.glb'), '--param', 'fingers=false')
+        self.assertLess(json.loads(stdout)['stats']['tris'], tris['false'])   # mittens are cheaper
+
+    def test_surface_kinds_and_blade(self):
+        """Metal, polished and glow parts export as glTF PBR and emissive materials; a blade has a
+        sharp edge and a thick middle; parts made before an ico sphere keep their faces."""
+        glb = self.out('saber.glb')
+        _, stdout, _ = forge('--json', 'build', os.path.join(ROOT, 'examples', 'crescent_saber.py'), '-o', glb)
+        self.assertIn('forge_polished', json.loads(stdout)['stats']['materials'])
+        with open(glb, 'rb') as fh:
+            data = fh.read()
+        n = struct.unpack('<I', data[12:16])[0]
+        mats = {m['name']: m for m in json.loads(data[20:20 + n])['materials']}
+        self.assertEqual(mats['forge_polished']['pbrMetallicRoughness'].get('metallicFactor', 1.0), 1.0)
+        self.assertLess(mats['forge_polished']['pbrMetallicRoughness']['roughnessFactor'], 0.3)
+        self.assertEqual(mats['forge_metal']['pbrMetallicRoughness'].get('metallicFactor', 1.0), 1.0)
+        glow = [m for k, m in mats.items() if k.startswith('forge_glow_')]
+        self.assertTrue(glow and all(max(m['emissiveFactor']) > 0.5 for m in glow), glow)
+
+        recipe = self.out('kinds.py')
+        with open(recipe, 'w') as fh:
+            fh.write(
+                'import forge as f\n'
+                "META = {'origin': 'keep', 'budget': {'floating': None}}\n"
+                'def build(ctx):\n'
+                '    m = f.Mesh()\n'
+                "    box = m.box((0.2, 0.2, 0.2), color='#888888')\n"
+                '    m.sphere(0.1, at=(1, 0, 0), subdiv=3)\n'
+                "    box.material('metal')   # after the sphere: must still reach the box\n"
+                "    m.blade([(0, 0), (0.1, 0), (0.05, 0.5)], thickness=0.02, edge=0.01, spine=[0, 1],\n"
+                "            at=(2, 0, 0)).material('polished')\n"
+                "    m.box((0.1, 0.1, 0.1), at=(3, 0, 0)).material('glow', glow='#ff8800')\n"
+                '    return m.done()\n')
+        glb = self.out('kinds.glb')
+        _, stdout, _ = forge('--json', 'build', recipe, '-o', glb)
+        st = json.loads(stdout)['stats']
+        self.assertEqual(st['materials'], ['forge_glow_ff8800_3', 'forge_metal', 'forge_polished',
+                                           'forge_vertex_color'])
+        with open(glb, 'rb') as fh:
+            data = fh.read()
+        n = struct.unpack('<I', data[12:16])[0]
+        used = {m['name'] for m in json.loads(data[20:20 + n])['materials']}
+        self.assertIn('forge_metal', used)   # the box faces really carry it
+        dark = recipe.replace('kinds', 'dark')
+        with open(dark, 'w') as fh:
+            fh.write("import forge as f\ndef build(ctx):\n    m = f.Mesh()\n"
+                     "    m.box((1, 1, 1), color='#3a3d42', anchor='base').material('metal')\n    return m.done()\n")
+        code, stdout, _ = forge('build', dark, '-o', glb, check=False)
+        self.assertEqual(code, 1)
+        self.assertIn('FAIL dark_metal', stdout)
+        with open(recipe, 'w') as fh:
+            fh.write("import forge as f\ndef build(ctx):\n    m = f.Mesh()\n    m.box((1, 1, 1)).material('chrome')\n"
+                     "    return m.done()\n")
+        code, _, err = forge('build', recipe, '-o', glb, check=False)
+        self.assertNotEqual(code, 0)
+        self.assertIn('material kind must be one of', err)
+
     def test_preview_sheet(self):
         png = self.out('rock.png')
         forge('preview', os.path.join(ROOT, 'examples', 'rock.py'), '-o', png, '--size', '128')
-        self.assertEqual(png_size(png), (256, 256))
+        self.assertEqual(png_size(png), (384, 256))   # 3 x 2 tiles
+        # three focus points: the close-up tile is a 2 x 2 grid of half-size shots
+        png = self.out('villager.png')
+        forge('preview', os.path.join(ROOT, 'examples', 'villager.py'), '-o', png, '--size', '128')
+        self.assertEqual(png_size(png), (384, 256))
+        # shiny parts switch to the lit look; two focus points make two tall halves
+        png = self.out('saber.png')
+        forge('preview', os.path.join(ROOT, 'examples', 'crescent_saber.py'), '-o', png, '--size', '128')
+        self.assertEqual(png_size(png), (384, 256))
+        forge('preview', os.path.join(ROOT, 'examples', 'crescent_saber.py'), '-o', png, '--size', '129',
+              '--look', 'flat')
+        self.assertEqual(png_size(png), (387, 258))
 
     def test_recipe_error_is_reported(self):
         bad = self.out('bad.py')

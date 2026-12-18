@@ -90,10 +90,19 @@ def run_recipe(path, seed=None, params=None):
     if len(objs) == 1 and objs[0].name.startswith('model'):
         objs[0].name = name
     bpy.context.view_layer.update()
+    shifts = []
     for o in objs:
         scene.bake(o)
-        scene.set_origin(o, meta.get('origin', 'base'))
+        if o.type == 'ARMATURE':
+            shifts.append(scene.set_rig_origin(o, meta.get('origin', 'base')))
+        else:
+            shifts.append(scene.set_origin(o, meta.get('origin', 'base')))
     bpy.context.view_layer.update()
+    focus = meta.get('focus')
+    if callable(focus):
+        focus = focus(p)
+    # focus points are in the recipe's coordinates; follow the model when it was moved
+    meta['focus'] = preview.parse_focus(focus, shifts[0] if len(objs) == 1 else None) if focus else None
     return objs, meta, s
 
 
@@ -101,15 +110,18 @@ def cmd_build(a):
     t0 = time.time()
     objs, meta, seed = run_recipe(a['recipe'], a.get('seed'), a.get('params'))
     scene.export_glb(objs, a['out'])
-    st = measure.stats(objs)
+    st = measure.stats(scene.with_children(objs))
     rules = dict(meta.get('budget') or {})
+    rules.setdefault('floating', 0)   # made parts must hold together; imported files are not judged
+    rules.setdefault('dark_metal', 0.05)
     if 'origin' not in rules and meta.get('origin', 'base') == 'base' and len(objs) == 1:
         rules['origin'] = 'base'
     res = {'out': os.path.abspath(a['out']), 'bytes': os.path.getsize(a['out']), 'seed': seed,
            'stats': st, 'checks': measure.check(st, rules)}
     if a.get('preview'):
         preview.layout(objs)
-        res['preview'] = preview.render_sheet(objs, a['preview'], a.get('size', 512), a.get('human', True))
+        res['preview'] = preview.render_sheet(scene.with_children(objs), a['preview'], a.get('size', 512), a.get('human', True),
+                                              meta.get('focus') if len(objs) == 1 else None, a.get('look', 'auto'))
     res['seconds'] = round(time.time() - t0, 2)
     return res
 
@@ -123,9 +135,10 @@ def _load_any(path, seed=None, params=None):
 
 
 def cmd_preview(a):
-    objs, _ = _load_any(a['input'], a.get('seed'), a.get('params'))
+    objs, meta = _load_any(a['input'], a.get('seed'), a.get('params'))
     preview.layout(objs)
-    return {'preview': preview.render_sheet(objs, a['out'], a.get('size', 512), a.get('human', True))}
+    return {'preview': preview.render_sheet(scene.with_children(objs), a['out'], a.get('size', 512), a.get('human', True),
+                                            meta.get('focus') if len(objs) == 1 else None, a.get('look', 'auto'))}
 
 
 def cmd_inspect(a):
@@ -137,7 +150,7 @@ def cmd_check(a):
     objs, meta = _load_any(a['input'], a.get('seed'), a.get('params'))
     rules = dict(meta.get('budget') or {})
     rules.update(a.get('rules') or {})
-    st = measure.stats(objs)
+    st = measure.stats(scene.with_children(objs))
     return {'input': os.path.abspath(a['input']), 'stats': st, 'checks': measure.check(st, rules)}
 
 

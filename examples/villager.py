@@ -10,6 +10,8 @@ import forge as f
 META = {
     'name': 'villager',
     'budget': {'tris': 3000, 'size': {'z': [1.74, 1.86]}},
+    # close-ups in the preview: the head, the left hand, the left foot
+    'focus': [(0, -0.01, 1.62, 0.17), (0.55, -0.01, 0.93, 0.12), (0.1, -0.06, 0.07, 0.12)],
     'params': {'skin': '#d9a27c', 'shirt': '#4f7a32', 'jeans': '#3d5878', 'boots': '#b89466',
                'hair': '#7a4426'},
 }

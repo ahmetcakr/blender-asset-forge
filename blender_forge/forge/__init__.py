@@ -6,6 +6,8 @@ Blender object (or a list of them). See blender_forge/skill/API.md for the full 
 
 from . import color, noise
 from .color import linear, mix, shade, srgb, to_hex
+from .human import Human, human
 from .mesh import Mesh, Part, material
 
-__all__ = ['Mesh', 'Part', 'material', 'color', 'noise', 'linear', 'mix', 'shade', 'srgb', 'to_hex']
+__all__ = ['Mesh', 'Part', 'material', 'human', 'Human', 'color', 'noise', 'linear', 'mix', 'shade',
+           'srgb', 'to_hex']
