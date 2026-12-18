@@ -1,0 +1,151 @@
+"""End-to-end tests: they run the real CLI, which runs the real Blender (skipped without one).
+
+    python -m unittest discover -s tests -v
+"""
+
+import glob
+import hashlib
+import json
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from blender_forge.cli import find_blender  # noqa: E402
+
+try:
+    find_blender()
+    HAVE_BLENDER = True
+except SystemExit:
+    HAVE_BLENDER = False
+
+EXAMPLES = sorted(glob.glob(os.path.join(ROOT, 'examples', '*.py')))
+
+
+def forge(*args, check=True):
+    """Run the CLI; returns (exit code, stdout, stderr)."""
+    env = dict(os.environ, PYTHONPATH=ROOT)
+    p = subprocess.run([sys.executable, '-m', 'blender_forge', *args], capture_output=True, text=True,
+                       env=env, cwd=ROOT)
+    if check and p.returncode != 0:
+        raise AssertionError(f'forge {" ".join(args)} failed ({p.returncode}):\n{p.stdout}\n{p.stderr}')
+    return p.returncode, p.stdout, p.stderr
+
+
+def sha(path):
+    with open(path, 'rb') as fh:
+        return hashlib.sha256(fh.read()).hexdigest()
+
+
+def png_size(path):
+    with open(path, 'rb') as fh:
+        head = fh.read(24)
+    assert head[:8] == b'\x89PNG\r\n\x1a\n', 'not a PNG'
+    return struct.unpack('>II', head[16:24])
+
+
+@unittest.skipUnless(HAVE_BLENDER, 'Blender not found')
+class ForgeTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='forge_test_')
+
+    def out(self, name):
+        return os.path.join(self.tmp, name)
+
+    def test_examples_build_within_budget(self):
+        self.assertGreaterEqual(len(EXAMPLES), 5)
+        for recipe in EXAMPLES:
+            with self.subTest(recipe=os.path.basename(recipe)):
+                glb = self.out(os.path.basename(recipe)[:-3] + '.glb')
+                _, stdout, _ = forge('--json', 'build', recipe, '-o', glb)
+                res = json.loads(stdout)
+                self.assertTrue(res['checks'], 'example has no budget')
+                for c in res['checks']:
+                    self.assertTrue(c['ok'], c)
+                self.assertGreater(res['stats']['tris'], 0)
+                self.assertEqual(res['stats']['materials'], ['forge_vertex_color'])
+                self.assertTrue(os.path.getsize(glb) > 0)
+
+    def test_every_modeling_call(self):
+        recipe = os.path.join(ROOT, 'tests', 'recipes', 'all_features.py')
+        _, stdout, _ = forge('--json', 'build', recipe, '-o', self.out('all.glb'))
+        st = json.loads(stdout)['stats']
+        self.assertGreater(st['tris'], 500)
+        self.assertGreater(st['size']['x'], 5.5)  # the row of shapes really was laid out
+
+    def test_plain_bpy_recipe_applies_modifiers(self):
+        recipe = os.path.join(ROOT, 'tests', 'recipes', 'plain_bpy.py')
+        _, stdout, _ = forge('--json', 'build', recipe, '-o', self.out('plain.glb'))
+        objs = {o['name']: o for o in json.loads(stdout)['stats']['objects']}
+        self.assertGreater(objs['bevelled_cube']['tris'], 12)  # the bevel modifier was applied
+        for o in objs.values():  # each object got its own origin at the bottom center
+            self.assertLess(abs(o['size']['z'] - (1.0 if o['name'] == 'bevelled_cube' else 0.6)), 0.01)
+
+    def test_same_seed_same_bytes(self):
+        recipe = os.path.join(ROOT, 'examples', 'wooden_crate.py')
+        a, b, c = self.out('a.glb'), self.out('b.glb'), self.out('c.glb')
+        forge('build', recipe, '-o', a)
+        forge('build', recipe, '-o', b)
+        forge('build', recipe, '-o', c, '--seed', '7')
+        self.assertEqual(sha(a), sha(b))
+        self.assertNotEqual(sha(a), sha(c))
+
+    def test_params(self):
+        recipe = os.path.join(ROOT, 'examples', 'wooden_crate.py')
+        _, stdout, _ = forge('--json', 'build', recipe, '-o', self.out('big.glb'), '--param', 'size=0.9')
+        size = json.loads(stdout)['stats']['size']
+        self.assertAlmostEqual(size['z'], 0.9, delta=0.02)
+        code, _, err = forge('build', recipe, '-o', self.out('x.glb'), '--param', 'nope=1', check=False)
+        self.assertNotEqual(code, 0)
+        self.assertIn('unknown parameter', err)
+
+    def test_export_import_round_trip(self):
+        recipe = os.path.join(ROOT, 'examples', 'oil_barrel.py')
+        glb = self.out('barrel.glb')
+        _, built, _ = forge('--json', 'build', recipe, '-o', glb)
+        _, read, _ = forge('--json', 'inspect', glb)
+        b, r = json.loads(built)['stats'], json.loads(read)['stats']
+        self.assertEqual(b['tris'], r['tris'])
+        for axis in 'xyz':
+            self.assertAlmostEqual(b['size'][axis], r['size'][axis], delta=0.002)
+        self.assertTrue(r['objects'][0]['color_attributes'], 'vertex colors lost in export')
+
+    def test_check_fails_with_exit_code(self):
+        glb = self.out('cone.glb')
+        forge('build', os.path.join(ROOT, 'examples', 'traffic_cone.py'), '-o', glb)
+        code, stdout, _ = forge('check', glb, '--tris', '10', '--z', '0.6:0.8', check=False)
+        self.assertEqual(code, 1)
+        self.assertIn('FAIL tris', stdout)
+        self.assertIn('ok   size.z', stdout)
+        code, _, _ = forge('check', glb, '--tris', '1000', '--origin', 'base')
+        self.assertEqual(code, 0)
+
+    def test_preview_sheet(self):
+        png = self.out('rock.png')
+        forge('preview', os.path.join(ROOT, 'examples', 'rock.py'), '-o', png, '--size', '128')
+        self.assertEqual(png_size(png), (256, 256))
+
+    def test_recipe_error_is_reported(self):
+        bad = self.out('bad.py')
+        with open(bad, 'w') as fh:
+            fh.write('import forge as f\n\ndef build(ctx):\n    m = f.Mesh()\n    m.box((1, 1))\n')
+        code, _, err = forge('build', bad, '-o', self.out('bad.glb'), check=False)
+        self.assertNotEqual(code, 0)
+        self.assertIn('ValueError', err)
+        self.assertIn('bad.py', err)  # the traceback points into the recipe
+
+    def test_new_template_builds(self):
+        code, stdout, _ = forge('new', 'thing', '--dir', self.tmp)
+        path = stdout.strip()
+        self.assertTrue(os.path.isfile(path))
+        _, stdout, _ = forge('--json', 'build', path, '-o', self.out('thing.glb'))
+        self.assertTrue(all(c['ok'] for c in json.loads(stdout)['checks']))
+
+
+if __name__ == '__main__':
+    unittest.main()

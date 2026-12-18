@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "blender-forge"
+version = "0.1.0"
+description = "Build, measure, preview and check 3D game assets with headless Blender: made for coding agents."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+keywords = ["blender", "procedural", "low-poly", "gltf", "game-assets", "ai-agents", "claude-code"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Topic :: Multimedia :: Graphics :: 3D Modeling",
+]
+
+[project.scripts]
+forge = "blender_forge.cli:main"
+
+[tool.setuptools]
+packages = ["blender_forge", "blender_forge.forge"]

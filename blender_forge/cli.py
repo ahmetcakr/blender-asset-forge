@@ -1,0 +1,292 @@
+"""The `forge` command. Runs on the normal Python (no dependencies) and drives Blender headless."""
+
+import argparse
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import textwrap
+from glob import glob
+
+from . import __version__
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+RUNNER = os.path.join(HERE, '_runner.py')
+
+
+# ---------------------------------------------------------------- finding Blender
+
+def _candidates():
+    env = os.environ.get('BLENDER') or os.environ.get('BLENDER_PATH')
+    if env:
+        yield env
+    found = shutil.which('blender')
+    if found:
+        yield found
+    home = os.path.expanduser('~')
+    system = platform.system()
+    if system == 'Darwin':
+        yield '/Applications/Blender.app/Contents/MacOS/Blender'
+        yield os.path.join(home, 'Applications/Blender.app/Contents/MacOS/Blender')
+    elif system == 'Windows':
+        for root in (os.environ.get('ProgramFiles', r'C:\Program Files'),
+                     os.environ.get('ProgramFiles(x86)', r'C:\Program Files (x86)')):
+            yield from sorted(glob(os.path.join(root, 'Blender Foundation', 'Blender*', 'blender.exe')),
+                              reverse=True)
+        yield from sorted(glob(os.path.join(home, 'AppData', 'Local', 'Programs', 'Blender*',
+                                            'blender.exe')), reverse=True)
+    else:
+        yield os.path.join(home, '.local/opt/blender/blender')
+        yield from sorted(glob(os.path.join(home, '.local/opt/blender*/blender')), reverse=True)
+        yield from sorted(glob('/opt/blender*/blender'), reverse=True)
+        yield '/snap/bin/blender'
+        yield '/usr/bin/blender'
+
+
+def find_blender(explicit=None):
+    for path in ([explicit] if explicit else _candidates()):
+        if path and os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    raise SystemExit('forge: Blender not found. Install Blender 4.2 or newer, or point to it with '
+                     '--blender PATH or the BLENDER environment variable.')
+
+
+# ---------------------------------------------------------------- running
+
+def run(args, blender=None, verbose=False):
+    """Run one command inside Blender; returns its result dict or exits with an error."""
+    exe = find_blender(blender)
+    cmd = [exe, '-b', '--factory-startup', '--python-exit-code', '1', '-P', RUNNER, '--',
+           json.dumps(args)]
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace')
+    result = error = None
+    for line in proc.stdout.splitlines():
+        if line.startswith('FORGE_RESULT '):
+            result = json.loads(line[len('FORGE_RESULT '):])
+        elif line.startswith('FORGE_ERROR '):
+            error = json.loads(line[len('FORGE_ERROR '):])
+    if verbose or (result is None and error is None):
+        sys.stderr.write(proc.stdout[-6000:] + proc.stderr[-4000:])
+    if error:
+        sys.stderr.write(error['traceback'])
+        raise SystemExit(f'forge: {error["error"]}')
+    if proc.returncode != 0 or result is None:
+        raise SystemExit(f'forge: Blender failed (exit code {proc.returncode})')
+    return result
+
+
+# ---------------------------------------------------------------- output
+
+def _fmt_size(s):
+    return f'{s["x"]:.2f} x {s["y"]:.2f} x {s["z"]:.2f} m' if s else 'empty'
+
+
+def _print_stats(st):
+    for o in st['objects']:
+        print(f'  {o["name"]:<24} {_fmt_size(o["size"]):<26} {o["tris"]:>7} tris')
+    if len(st['objects']) > 1:
+        print(f'  {"(total)":<24} {_fmt_size(st.get("size")):<26} {st["tris"]:>7} tris')
+    extras = []
+    if st['bones']:
+        extras.append(f'{st["bones"]} bones, up to {st["max_weights_per_vertex"]} weights/vertex')
+    if st['animations']:
+        extras.append('animations: ' + ', '.join(a['name'] for a in st['animations']))
+    if st['materials']:
+        extras.append('materials: ' + ', '.join(st['materials']))
+    if st['images']:
+        extras.append('images: ' + ', '.join(f'{i["name"]} {i["size"][0]}x{i["size"][1]}'
+                                             for i in st['images']))
+    for e in extras:
+        print('  ' + e)
+
+
+def _print_checks(checks):
+    if not checks:
+        return True
+    ok = all(c['ok'] for c in checks)
+    print('checks:')
+    for c in checks:
+        print(f'  {"ok  " if c["ok"] else "FAIL"} {c["rule"]:<10} {c["value"]} ({c["limit"]})')
+    return ok
+
+
+def _params(items):
+    out = {}
+    for item in items or []:
+        key, sep, value = item.partition('=')
+        if not sep:
+            raise SystemExit(f'forge: --param needs KEY=VALUE, got {item!r}')
+        out[key] = value
+    return out
+
+
+def _rules(a):
+    rules = {}
+    for key in ('tris', 'verts', 'bones', 'materials', 'weights'):
+        if getattr(a, key, None) is not None:
+            rules[key] = getattr(a, key)
+    size = {axis: getattr(a, axis) for axis in 'xyz' if getattr(a, axis, None)}
+    if size:
+        rules['size'] = size
+    if getattr(a, 'origin', None):
+        rules['origin'] = a.origin
+    return rules
+
+
+TEMPLATE = '''\
+"""{name}: describe what it is, its style and where it is used."""
+
+import forge as f
+
+META = {{
+    'name': '{name}',
+    # Real-world size in meters, Z up, front faces -Y. Checked on every build.
+    'budget': {{'tris': 1000, 'size': {{'z': [0.5, 1.5]}}}},
+    # Values that can be changed with --param key=value.
+    'params': {{}},
+}}
+
+
+def build(ctx):
+    m = f.Mesh(ctx.name)
+    m.box((0.6, 0.4, 0.9), color='#8a7a66', bevel=0.02, anchor='base')
+    m.weather(ctx.rng)
+    return m.done()
+'''
+
+
+# ---------------------------------------------------------------- commands
+
+def main(argv=None):
+    p = argparse.ArgumentParser(
+        prog='forge',
+        description='Headless Blender asset forge: build models from Python recipes, measure them, '
+                    'render previews and check budgets.')
+    p.add_argument('--version', action='version', version=f'blender-forge {__version__}')
+    p.add_argument('--blender', help='path to the Blender executable (or set BLENDER)')
+    p.add_argument('--json', action='store_true', help='print the raw JSON result')
+    p.add_argument('-v', '--verbose', action='store_true', help="show Blender's output")
+    sub = p.add_subparsers(dest='cmd', required=True)
+
+    def recipe_opts(sp):
+        sp.add_argument('--seed', type=int, help='random seed (default: META["seed"] or 0)')
+        sp.add_argument('--param', action='append', metavar='KEY=VALUE', help='override a recipe parameter')
+
+    def preview_opts(sp):
+        sp.add_argument('--size', type=int, default=512, help='pixels per view (default 512)')
+        sp.add_argument('--no-human', action='store_true', help='leave out the 1.8 m figure')
+
+    b = sub.add_parser('build', help='run a recipe and export a .glb')
+    b.add_argument('recipe')
+    b.add_argument('-o', '--out', help='output .glb (default: <recipe name>.glb here)')
+    b.add_argument('--preview', nargs='?', const='', metavar='PNG',
+                   help='also render a preview sheet (default: next to the .glb)')
+    recipe_opts(b)
+    preview_opts(b)
+
+    v = sub.add_parser('preview', help='render a four-view sheet of a recipe or model file')
+    v.add_argument('input', help='recipe .py, or .glb/.gltf/.fbx/.obj')
+    v.add_argument('-o', '--out', help='output .png (default: <input name>.png here)')
+    recipe_opts(v)
+    preview_opts(v)
+
+    i = sub.add_parser('inspect', help='report size, triangles, materials, bones, animations')
+    i.add_argument('input')
+    recipe_opts(i)
+
+    c = sub.add_parser('check', help='check a model against budgets (exit code 1 on failure)')
+    c.add_argument('input')
+    for key in ('tris', 'verts', 'bones', 'materials', 'weights'):
+        c.add_argument(f'--{key}', type=int, help=f'max {key}')
+    for axis in 'xyz':
+        c.add_argument(f'--{axis}', metavar='MIN:MAX', help=f'size along {axis.upper()} in meters')
+    c.add_argument('--origin', choices=['base'], help='origin must be at the bottom center')
+    recipe_opts(c)
+
+    n = sub.add_parser('new', help='write a recipe template')
+    n.add_argument('name')
+    n.add_argument('--dir', default='.')
+
+    sub.add_parser('doctor', help='show the Blender that will be used')
+
+    a = p.parse_args(argv)
+
+    if a.cmd == 'new':
+        path = os.path.join(a.dir, f'{a.name}.py')
+        if os.path.exists(path):
+            raise SystemExit(f'forge: {path} exists')
+        os.makedirs(a.dir, exist_ok=True)
+        with open(path, 'w', encoding='utf-8') as fh:
+            fh.write(TEMPLATE.format(name=a.name))
+        print(path)
+        return 0
+
+    if a.cmd == 'doctor':
+        exe = find_blender(a.blender)
+        res = run({'cmd': 'doctor'}, a.blender, a.verbose)
+        res['path'] = exe
+        if a.json:
+            print(json.dumps(res, indent=2))
+        else:
+            print(f'Blender {res["blender"]} (Python {res["python"]}) at {exe}')
+            print('glTF exporter: ' + ('ok' if res['gltf'] else 'MISSING'))
+        return 0
+
+    stem = lambda path: os.path.splitext(os.path.basename(path))[0]  # noqa: E731
+    args = {'cmd': a.cmd, 'seed': getattr(a, 'seed', None), 'params': _params(getattr(a, 'param', None))}
+
+    if a.cmd == 'build':
+        out = a.out or f'{stem(a.recipe)}.glb'
+        args.update(recipe=os.path.abspath(a.recipe), out=os.path.abspath(out), size=a.size,
+                    human=not a.no_human)
+        if a.preview is not None:
+            args['preview'] = os.path.abspath(a.preview or os.path.splitext(out)[0] + '.png')
+        res = run(args, a.blender, a.verbose)
+        if a.json:
+            print(json.dumps(res, indent=2))
+            return 0 if all(c['ok'] for c in res['checks']) else 1
+        print(f'built {os.path.relpath(res["out"])} ({res["bytes"] / 1024:.1f} KB, seed {res["seed"]}, '
+              f'{res["seconds"]} s)')
+        _print_stats(res['stats'])
+        ok = _print_checks(res['checks'])
+        if res.get('preview'):
+            print(f'preview: {os.path.relpath(res["preview"])}')
+        return 0 if ok else 1
+
+    if a.cmd == 'preview':
+        out = a.out or f'{stem(a.input)}.png'
+        args.update(input=os.path.abspath(a.input), out=os.path.abspath(out), size=a.size,
+                    human=not a.no_human)
+        res = run(args, a.blender, a.verbose)
+        print(json.dumps(res, indent=2) if a.json else res['preview'])
+        return 0
+
+    if a.cmd == 'inspect':
+        args.update(input=os.path.abspath(a.input))
+        res = run(args, a.blender, a.verbose)
+        if a.json:
+            print(json.dumps(res, indent=2))
+        else:
+            print(os.path.relpath(res['input']))
+            _print_stats(res['stats'])
+        return 0
+
+    if a.cmd == 'check':
+        args.update(input=os.path.abspath(a.input), rules=_rules(a))
+        res = run(args, a.blender, a.verbose)
+        if a.json:
+            print(json.dumps(res, indent=2))
+            return 0 if all(c['ok'] for c in res['checks']) else 1
+        print(os.path.relpath(res['input']))
+        _print_stats(res['stats'])
+        if not res['checks']:
+            print('no rules given (use --tris, --z, ... or META["budget"] in a recipe)')
+            return 0
+        return 0 if _print_checks(res['checks']) else 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -1,0 +1,137 @@
+# blender-forge
+
+**Build 3D game assets from Python recipes, with headless Blender, and check them before they ship.**
+
+![Five assets built from recipes: oil barrel, traffic cone, wooden crate, short sword, rock](docs/gallery.png)
+
+Coding agents can write the geometry, but they can't see it. blender-forge closes that loop
+without opening Blender:
+
+- **build**: a recipe (a plain Python file) becomes a `.glb`.
+- **preview**: four views in one PNG, with a 1.8 m figure for scale, that an agent can read.
+- **inspect**: real size in meters, triangles, materials, bones, weights, animations, textures.
+- **check**: budgets with an exit code, so CI fails when a model is too big or the wrong size.
+
+The same recipe and seed always give the same bytes. Assets live in git as source, not as
+`.blend` files someone clicked together.
+
+```
+$ forge build examples/oil_barrel.py --preview
+built oil_barrel.glb (42.5 KB, seed 0, 1.6 s)
+  oil_barrel               0.59 x 0.58 x 0.88 m           596 tris
+  materials: forge_vertex_color
+checks:
+  ok   tris       596 (<= 900)
+  ok   weights    0 (<= 4)
+  ok   size.x     0.594 (0.56..0.62 m)
+  ok   size.z     0.884 (0.85..0.92 m)
+  ok   origin     0.0 (bottom center within 0.01 m of 0)
+preview: oil_barrel.png
+```
+
+![Preview sheet: front and side views with a 1.8 m figure, and two 3/4 close-ups](docs/preview_sheet.png)
+
+## Why not drive Blender live?
+
+Live control (an MCP server talking to an open Blender) is great for exploring. For a game's asset
+pipeline it has gaps:
+
+| | Live Blender over MCP | blender-forge |
+|---|---|---|
+| Blender window | must be open and connected | none; runs in the background, CI and servers too |
+| Result | a scene shaped by many edits | a recipe file: diff it, review it, rebuild it |
+| Same input → same model | no | yes, byte for byte |
+| Size and budget checks | by eye | built in, with exit codes |
+| Agent sees the result | screenshots of the viewport | a fixed four-view sheet with a scale figure |
+
+## Install
+
+You need **Blender** (developed and tested with 5.3; 4.2 LTS or newer should work, but has not been
+tested yet) and **Python 3.10+**. blender-forge has no Python dependencies.
+
+```bash
+pipx install git+https://github.com/ahmetcakr/blender-forge
+# or, from a clone:
+pip install -e .
+forge doctor        # finds Blender; set BLENDER=/path/to/blender if it doesn't
+```
+
+## A recipe
+
+```python
+import forge as f
+
+META = {
+    'name': 'traffic_cone',
+    'budget': {'tris': 400, 'size': {'x': [0.36, 0.4], 'z': [0.68, 0.72]}},
+    'params': {'body': '#e8601c', 'band': '#e9e6dc'},
+}
+
+def build(ctx):
+    body, band = ctx.params.body, ctx.params.band
+    m = f.Mesh(ctx.name)
+    m.box((0.38, 0.38, 0.035), color='#262626', bevel=0.012, anchor='base')
+    profile = [(0.15, 0.035), (0.135, 0.15), (0.115, 0.27), (0.104, 0.33), (0.09, 0.40),
+               (0.08, 0.45), (0.068, 0.51), (0.035, 0.68), (0.03, 0.70), (0.0, 0.70)]
+    m.lathe(profile, segments=14, colors=[body, body, band, body, band, body, body, body, body])
+    m.blotches('#5b5146', coverage=0.25, size=0.12, strength=0.6, seed=ctx.seed)
+    m.weather(ctx.rng, edge_wear=0.1, ground_ao=0.5, ao_height=0.25)
+    return m.done(smooth_angle=40)
+```
+
+The modeling API is small:
+- **Primitives:** `box`, `cylinder`, `cone`, `sphere`, `torus`, `lathe`, `extrude`, `sweep`.
+- **Part edits:** `move`, `rotate`, `scale`, `deform`, `jitter`, `displace`, `bevel`, `copy`, `mirror`, `paint`, `gradient`.
+- **Finishing:** `blotches` (rust, moss, soot) and `weather` (worn edges, dirty cavities, ground shadow), baked into vertex colors.
+
+Plain `bpy` works too: return any objects, and their modifiers are applied at export. Full
+reference: [skills/blender-forge/API.md](skills/blender-forge/API.md).
+
+## Commands
+
+```
+forge build RECIPE [-o OUT.glb] [--preview [PNG]] [--seed N] [--param key=value]...
+forge preview RECIPE|MODEL [-o PNG] [--size PX] [--no-human]
+forge inspect RECIPE|MODEL
+forge check MODEL [--tris N] [--x|--y|--z MIN:MAX] [--bones N] [--materials N] [--origin base]
+forge new NAME [--dir DIR]
+forge doctor
+```
+
+`preview`, `inspect` and `check` also take `.glb`, `.gltf`, `.fbx` and `.obj` files, so you can
+audit assets from any source. Put `--json` before the command for machine-readable output.
+
+## Use it with a coding agent
+
+The skill in [skills/blender-forge/](skills/blender-forge/) teaches the loop: write a recipe,
+build it, look at the preview, fix it, and repeat.
+
+- **Claude Code:** copy `skills/blender-forge` to `.claude/skills/` in your project, or to
+  `~/.claude/skills/` to use it everywhere.
+- **Other agents** (Codex, Cursor, ...): point your `AGENTS.md` or rules file at
+  `skills/blender-forge/SKILL.md`.
+
+## Conventions
+
+- Units are meters, Z is up, and the front faces -Y. The origin is at the bottom center by default.
+- Colors are sRGB hex in recipes. They are stored linear as glTF `COLOR_0`, under one shared matte
+  material.
+- Randomness comes only from `ctx.rng` / `ctx.random('salt')`.
+
+## Tests
+
+```bash
+python -m unittest discover -s tests -v    # runs the real CLI and Blender; ~15 s
+```
+
+## Roadmap
+
+- UV unwrap and baking vertex colors to a texture atlas
+- LOD chains and collision proxies
+- Packs: many models in one `.glb`, with a contact-sheet preview
+- Rigging onto a template skeleton, and simple procedural animation
+- Testing on Blender 4.2 LTS, macOS and Windows
+
+## License
+
+MIT, see [LICENSE](LICENSE). Assets you build with it are yours.

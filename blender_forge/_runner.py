@@ -1,0 +1,160 @@
+"""Entry point inside Blender. The CLI starts `blender -b -P runner.py -- '<json>'`.
+
+The last stdout line starting with FORGE_RESULT carries the JSON result; FORGE_ERROR carries a
+failure. Blender exits with code 1 on an exception (--python-exit-code 1).
+"""
+
+import importlib.util
+import json
+import os
+import random
+import sys
+import time
+import traceback
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import bpy  # noqa: E402
+
+from forge import measure, preview, scene  # noqa: E402
+
+
+class Params(dict):
+    """Recipe parameters; read as ctx.params.name or ctx.params['name']."""
+
+    def __getattr__(self, key):
+        try:
+            return self[key]
+        except KeyError:
+            raise AttributeError(f'no parameter {key!r} (declare it in META["params"])') from None
+
+
+class Context:
+    def __init__(self, name, seed, params):
+        self.name = name
+        self.seed = seed
+        self.rng = random.Random(seed)
+        self.params = params
+
+    def random(self, salt):
+        """A separate random stream for one part, so adding parts does not reshuffle others."""
+        return random.Random(f'{self.seed}:{salt}')
+
+
+def _cast(text, default):
+    if isinstance(default, bool):
+        return text.lower() in ('1', 'true', 'yes', 'on')
+    if isinstance(default, int):
+        return int(text)
+    if isinstance(default, float):
+        return float(text)
+    if isinstance(default, (list, dict)):
+        return json.loads(text)
+    return text
+
+
+def load_recipe(path):
+    spec = importlib.util.spec_from_file_location('forge_recipe', path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules['forge_recipe'] = mod
+    spec.loader.exec_module(mod)
+    if not callable(getattr(mod, 'build', None)):
+        raise ValueError(f'{path}: a recipe must define build(ctx)')
+    return mod
+
+
+def run_recipe(path, seed=None, params=None):
+    """Run a recipe in an empty scene; returns (objects, meta)."""
+    mod = load_recipe(path)
+    meta = dict(getattr(mod, 'META', {}) or {})
+    name = meta.get('name') or os.path.splitext(os.path.basename(path))[0]
+    p = Params(meta.get('params') or {})
+    for key, text in (params or {}).items():
+        if key not in p:
+            raise ValueError(f'unknown parameter {key!r}; declared: {", ".join(p) or "none"}')
+        p[key] = _cast(text, p[key])
+    s = seed if seed is not None else meta.get('seed', 0)
+    scene.reset()
+    result = mod.build(Context(name, s, p))
+    objs = list(result) if isinstance(result, (list, tuple)) else [result]
+    for o in objs:
+        if not isinstance(o, bpy.types.Object):
+            raise TypeError(f'build() must return Blender objects (use Mesh.done()), got {type(o).__name__}')
+    budget = meta.get('budget')
+    if callable(budget):  # a budget may depend on the parameters
+        meta['budget'] = budget(p)
+    if len(objs) == 1 and objs[0].name.startswith('model'):
+        objs[0].name = name
+    bpy.context.view_layer.update()
+    for o in objs:
+        scene.bake(o)
+        scene.set_origin(o, meta.get('origin', 'base'))
+    bpy.context.view_layer.update()
+    return objs, meta, s
+
+
+def cmd_build(a):
+    t0 = time.time()
+    objs, meta, seed = run_recipe(a['recipe'], a.get('seed'), a.get('params'))
+    scene.export_glb(objs, a['out'])
+    st = measure.stats(objs)
+    rules = dict(meta.get('budget') or {})
+    if 'origin' not in rules and meta.get('origin', 'base') == 'base' and len(objs) == 1:
+        rules['origin'] = 'base'
+    res = {'out': os.path.abspath(a['out']), 'bytes': os.path.getsize(a['out']), 'seed': seed,
+           'stats': st, 'checks': measure.check(st, rules)}
+    if a.get('preview'):
+        preview.layout(objs)
+        res['preview'] = preview.render_sheet(objs, a['preview'], a.get('size', 512), a.get('human', True))
+    res['seconds'] = round(time.time() - t0, 2)
+    return res
+
+
+def _load_any(path, seed=None, params=None):
+    if path.endswith('.py'):
+        objs, meta, _ = run_recipe(path, seed, params)
+        return objs, meta
+    scene.reset()
+    return scene.import_file(path), {}
+
+
+def cmd_preview(a):
+    objs, _ = _load_any(a['input'], a.get('seed'), a.get('params'))
+    preview.layout(objs)
+    return {'preview': preview.render_sheet(objs, a['out'], a.get('size', 512), a.get('human', True))}
+
+
+def cmd_inspect(a):
+    objs, _ = _load_any(a['input'], a.get('seed'), a.get('params'))
+    return {'input': os.path.abspath(a['input']), 'stats': measure.stats(objs)}
+
+
+def cmd_check(a):
+    objs, meta = _load_any(a['input'], a.get('seed'), a.get('params'))
+    rules = dict(meta.get('budget') or {})
+    rules.update(a.get('rules') or {})
+    st = measure.stats(objs)
+    return {'input': os.path.abspath(a['input']), 'stats': st, 'checks': measure.check(st, rules)}
+
+
+def cmd_doctor(a):
+    return {'blender': bpy.app.version_string, 'python': sys.version.split()[0],
+            'gltf': hasattr(bpy.ops.export_scene, 'gltf')}
+
+
+COMMANDS = {'build': cmd_build, 'preview': cmd_preview, 'inspect': cmd_inspect, 'check': cmd_check,
+            'doctor': cmd_doctor}
+
+
+def main():
+    args = json.loads(sys.argv[sys.argv.index('--') + 1])
+    try:
+        out = COMMANDS[args['cmd']](args)
+    except Exception as e:  # report to the CLI, then fail the process
+        print('FORGE_ERROR ' + json.dumps({'error': f'{type(e).__name__}: {e}',
+                                           'traceback': traceback.format_exc()}), flush=True)
+        raise
+    print('FORGE_RESULT ' + json.dumps(out), flush=True)
+
+
+main()
