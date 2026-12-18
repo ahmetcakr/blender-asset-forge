@@ -125,6 +125,33 @@ class ForgeTest(unittest.TestCase):
         code, _, _ = forge('check', glb, '--tris', '1000', '--origin', 'base')
         self.assertEqual(code, 0)
 
+    def test_floating_parts(self):
+        """A head above its neck fails; parts cut into each other or sunk in the ground pass."""
+        recipe = self.out('floating.py')
+
+        def build(head_z):
+            with open(recipe, 'w') as fh:
+                fh.write(
+                    'import forge as f\n'
+                    "META = {'name': 'pole'}\n"
+                    'def build(ctx):\n'
+                    '    m = f.Mesh(ctx.name)\n'
+                    "    m.cylinder(0.05, 1.0, anchor='base')\n"
+                    f'    m.sphere(0.1, at=(0, 0, {head_z}))\n'
+                    '    m.sphere(0.02, at=(0.09, 0, %s))\n' % (head_z + 0.02) +   # an ear in the head
+                    '    m.sphere(0.1, at=(0.5, 0, 0.0))\n'          # a rock sunk to its middle
+                    '    m.sphere(0.1, at=(-0.5, 0, 0.05))\n'        # one sunk less deep
+                    '    return m.done()\n')
+            return forge('build', recipe, '-o', self.out('pole.glb'), check=False)
+
+        code, stdout, _ = build(1.15)
+        self.assertEqual(code, 1, stdout)
+        self.assertIn('FAIL floating   1', stdout)
+        self.assertIn('0.20 x 0.20 x 0.20 m', stdout)   # the head (with its ear), nothing else
+        code, stdout, _ = build(1.05)
+        self.assertEqual(code, 0, stdout)
+        self.assertIn('ok   floating   0', stdout)
+
     def test_preview_sheet(self):
         png = self.out('rock.png')
         forge('preview', os.path.join(ROOT, 'examples', 'rock.py'), '-o', png, '--size', '128')

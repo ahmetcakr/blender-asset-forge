@@ -15,8 +15,16 @@ classifiers = [
   "Topic :: Multimedia :: Graphics :: 3D Modeling",
 ]
 
+[project.optional-dependencies]
+api = ["anthropic>=1.0"]
+
 [project.scripts]
 forge = "blender_forge.cli:main"
 
 [tool.setuptools]
-packages = ["blender_forge", "blender_forge.forge"]
+packages = ["blender_forge", "blender_forge.forge", "blender_forge.ui"]
+
+[tool.setuptools.package-data]
+blender_forge = ["skill/*.md"]
+"blender_forge.ui" = ["static/*.html", "static/*.js", "static/*.css", "static/vendor/three/LICENSE",
+                      "static/vendor/three/build/*.js", "static/vendor/three/examples/jsm/*/*.js"]

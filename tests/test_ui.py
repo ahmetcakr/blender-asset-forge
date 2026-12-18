@@ -1,0 +1,276 @@
+"""Tests for the web app backend: the API engine's tool loop (with a fake client, real Blender)
+and the HTTP server (security checks, opening files, settings).
+
+    python -m unittest discover -s tests -v
+"""
+
+import base64
+import http.client
+import json
+import os
+import socket
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.server import ThreadingHTTPServer
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from blender_forge.cli import find_blender  # noqa: E402
+
+try:
+    find_blender()
+    HAVE_BLENDER = True
+except SystemExit:
+    HAVE_BLENDER = False
+
+CONE = os.path.join(ROOT, 'examples', 'traffic_cone.py')
+
+
+# ---------------------------------------------------------------- a fake Claude API client
+
+class Block:
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+    def to_dict(self):
+        return dict(self.__dict__)
+
+
+class FakeStream:
+    def __init__(self, message):
+        self.message = message
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def get_final_message(self):
+        return self.message
+
+
+class FakeClient:
+    """Answers with a scripted list of messages and records every request."""
+
+    def __init__(self, script):
+        self.script = list(script)
+        self.requests = []
+        self.beta = self
+        self.messages = self
+
+    def stream(self, **kwargs):
+        self.requests.append(json.loads(json.dumps(kwargs, default=lambda o: o.to_dict())))
+        return FakeStream(self.script.pop(0))
+
+
+def message(stop, *blocks):
+    return Block(stop_reason=stop, content=list(blocks))
+
+
+class FakeJob:
+    cancelled = False
+    proc = None
+    built = False
+
+
+@unittest.skipUnless(HAVE_BLENDER, 'Blender not found')
+class ApiEngineTest(unittest.TestCase):
+    def setUp(self):
+        os.environ['XDG_CONFIG_HOME'] = tempfile.mkdtemp(prefix='forge_cfg_')
+        from blender_forge.ui.store import Settings, Store
+        self.store = Store(tempfile.mkdtemp(prefix='forge_ws_'))
+        self.settings = Settings()
+
+    def test_tool_loop_builds_and_sends_the_preview_back(self):
+        from blender_forge.ui import engines
+        project = self.store.create('cone', 'image')
+        with open(project.path('reference.png'), 'wb') as fh:
+            fh.write(base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='))
+        with open(CONE, encoding='utf-8') as fh:
+            code = fh.read()
+        client = FakeClient([
+            message('tool_use', Block(type='text', text='A traffic cone, about 0.7 m.'),
+                    Block(type='tool_use', id='t1', name='build_recipe', input={'code': code})),
+            message('end_turn', Block(type='text', text='Made a 0.70 m cone.')),
+        ])
+        progress = []
+        answer = engines.run_api(project, 'Make it.', self.settings, progress.append, FakeJob(), client=client)
+        self.assertEqual(answer, 'Made a 0.70 m cone.')
+        self.assertTrue(os.path.isfile(project.path('model.glb')))
+        self.assertTrue(os.path.isfile(project.path('preview.png')))
+        self.assertIn('Building the model', progress)
+        # First request: the reference image goes with the user's text; the build tool is offered.
+        first = client.requests[0]
+        self.assertEqual(first['model'], 'claude-opus-5-5')
+        self.assertEqual(first['fallbacks'], 'default')
+        self.assertEqual(first['tools'][0]['name'], 'build_recipe')
+        self.assertEqual(first['messages'][0]['content'][0]['type'], 'image')
+        # Second request: the tool result carries the report and the preview image.
+        result = client.requests[1]['messages'][-1]['content'][0]
+        self.assertEqual(result['tool_use_id'], 't1')
+        kinds = [c['type'] for c in result['content']]
+        self.assertEqual(kinds, ['text', 'image'])
+        self.assertIn('check tris: ok', result['content'][0]['text'])
+        # History is kept for the next chat turn.
+        with open(project.path('api_messages.json'), encoding='utf-8') as fh:
+            self.assertEqual(len(json.load(fh)), 4)
+
+    def test_bad_recipe_returns_an_error_result(self):
+        from blender_forge.ui import engines
+        project = self.store.create('bad', 'image')
+        client = FakeClient([
+            message('tool_use', Block(type='tool_use', id='t1', name='build_recipe',
+                                      input={'code': 'import forge as f\ndef build(ctx):\n    return 1/0\n'})),
+            message('end_turn', Block(type='text', text='Sorry.')),
+        ])
+        engines.run_api(project, 'Make it.', self.settings, lambda s: None, FakeJob(), client=client)
+        result = client.requests[1]['messages'][-1]['content'][0]
+        self.assertTrue(result['is_error'])
+        self.assertIn('ZeroDivisionError', result['content'])
+
+    def test_forge_wrapper_runs_from_the_project_folder(self):
+        # The Claude Code engine builds with ./forge; it must work without our PYTHONPATH.
+        import subprocess
+        from blender_forge.ui import engines
+        project = self.store.create('w', 'image')
+        engines._forge_wrapper(project)
+        env = {k: v for k, v in os.environ.items() if k != 'PYTHONPATH'}
+        p = subprocess.run(['./forge', 'doctor'], cwd=project.dir, capture_output=True, text=True, env=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('glTF exporter: ok', p.stdout)
+
+    def test_refusal_stops(self):
+        from blender_forge.ui import engines
+        project = self.store.create('x', 'image')
+        client = FakeClient([message('refusal')])
+        with self.assertRaises(engines.EngineError):
+            engines.run_api(project, 'Make it.', self.settings, lambda s: None, FakeJob(), client=client)
+
+
+# ---------------------------------------------------------------- the HTTP server
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        return s.getsockname()[1]
+
+
+@unittest.skipUnless(HAVE_BLENDER, 'Blender not found')
+class ServerTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        os.environ['XDG_CONFIG_HOME'] = tempfile.mkdtemp(prefix='forge_cfg_')
+        from blender_forge.ui.server import App, make_handler
+        cls.port = free_port()
+        cls.app = App(tempfile.mkdtemp(prefix='forge_ws_'))
+        cls.httpd = ThreadingHTTPServer(('127.0.0.1', cls.port), make_handler(cls.app, cls.port))
+        threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+
+    def request(self, method, path, body=None, headers=None):
+        c = http.client.HTTPConnection('127.0.0.1', self.port, timeout=30)
+        h = {'Host': f'127.0.0.1:{self.port}'}
+        if body is not None:
+            h.update({'Content-Type': 'application/json', 'X-Forge': '1'})
+        h.update(headers or {})
+        c.request(method, path, body=None if body is None else json.dumps(body), headers=h)
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+        return r.status, data
+
+    def json(self, method, path, body=None, headers=None):
+        status, data = self.request(method, path, body, headers)
+        return status, json.loads(data)
+
+    def wait_idle(self, pid, seconds=60):
+        end = time.time() + seconds
+        while time.time() < end:
+            _, d = self.json('GET', f'/api/projects/{pid}')
+            if d['status'] != 'running':
+                return d
+            time.sleep(0.3)
+        self.fail('job did not finish')
+
+    def test_page_and_state(self):
+        status, page = self.request('GET', '/')
+        self.assertEqual(status, 200)
+        self.assertIn(b'blender-forge', page)
+        status, state = self.json('GET', '/api/state')
+        self.assertEqual(status, 200)
+        self.assertIn('claude_code', state['engines'])
+
+    def test_security_checks(self):
+        # Changes need the X-Forge header (other web pages cannot send it without CORS).
+        status, _ = self.request('POST', '/api/settings', None, {'Content-Type': 'application/json',
+                                                                 'Content-Length': '2'})
+        self.assertEqual(status, 403)
+        # Only localhost Host headers (DNS rebinding).
+        status, _ = self.request('GET', '/api/state', headers={'Host': 'evil.example:80'})
+        self.assertEqual(status, 403)
+        # No files outside the static folder or the served list.
+        status, _ = self.request('GET', '/static/../../cli.py')
+        self.assertEqual(status, 404)
+        status, _ = self.request('GET', '/api/projects/..%2F..%2Fetc/file/meta.json')
+        self.assertEqual(status, 404)
+
+    def test_open_recipe_builds_and_serves_the_model(self):
+        with open(CONE, 'rb') as fh:
+            data = base64.b64encode(fh.read()).decode()
+        status, p = self.json('POST', '/api/projects/open', {'name': 'traffic_cone.py', 'data': data})
+        self.assertEqual(status, 200, p)
+        d = self.wait_idle(p['id'])
+        self.assertEqual(d['status'], 'idle', d['chat'])
+        self.assertTrue(all(c['ok'] for c in d['meta']['checks']))
+        status, glb = self.request('GET', f'/api/projects/{p["id"]}/file/model.glb')
+        self.assertEqual(status, 200)
+        self.assertEqual(glb[:4], b'glTF')
+        # Editing the recipe rebuilds; a broken recipe ends in an error the user can read.
+        status, _ = self.json('POST', f'/api/projects/{p["id"]}/recipe', {'code': 'def build(ctx):\n    return 1/0\n'})
+        self.assertEqual(status, 200)
+        d = self.wait_idle(p['id'])
+        self.assertEqual(d['status'], 'error')
+        self.assertIn('ZeroDivisionError', d['chat'][-1]['text'])
+
+    def test_open_model_file(self):
+        glb = os.path.join(tempfile.mkdtemp(), 'cone.glb')
+        from blender_forge import cli
+        cli.run({'cmd': 'build', 'recipe': CONE, 'out': glb, 'seed': None, 'params': {}})
+        with open(glb, 'rb') as fh:
+            data = base64.b64encode(fh.read()).decode()
+        status, p = self.json('POST', '/api/projects/open', {'name': 'cone.glb', 'data': data})
+        self.assertEqual(status, 200, p)
+        d = self.wait_idle(p['id'])
+        self.assertEqual(d['status'], 'idle', d['chat'])
+        self.assertAlmostEqual(d['meta']['stats']['size']['z'], 0.7, delta=0.01)
+        self.assertTrue(d['has_preview'])
+        # Opened model files are view-only: chat is refused.
+        status, err = self.json('POST', f'/api/projects/{p["id"]}/message', {'text': 'make it red'})
+        self.assertEqual(status, 400)
+
+    def test_settings_never_return_the_key(self):
+        status, state = self.json('POST', '/api/settings', {'api_key': 'sk-ant-test-123456789', 'effort': 'medium'})
+        self.assertEqual(status, 200)
+        self.assertNotIn('api_key', state['settings'])
+        self.assertTrue(state['settings']['api_key_set'])
+        self.assertEqual(state['settings']['api_key_hint'], '…6789')
+        self.assertEqual(state['settings']['effort'], 'medium')
+
+    def test_rejects_bad_uploads(self):
+        status, err = self.json('POST', '/api/projects', {'image': {'name': 'x.gif', 'data': 'AAAA'}})
+        self.assertEqual(status, 400)
+        status, err = self.json('POST', '/api/projects/open', {'name': 'x.exe', 'data': 'AAAA'})
+        self.assertEqual(status, 400)
+
+
+if __name__ == '__main__':
+    unittest.main()

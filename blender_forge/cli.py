@@ -55,8 +55,16 @@ def find_blender(explicit=None):
 
 # ---------------------------------------------------------------- running
 
+class ForgeError(Exception):
+    """A command failed inside Blender (or Blender itself failed)."""
+
+    def __init__(self, message, details=''):
+        super().__init__(message)
+        self.details = details
+
+
 def run(args, blender=None, verbose=False):
-    """Run one command inside Blender; returns its result dict or exits with an error."""
+    """Run one command inside Blender; returns its result dict or raises ForgeError."""
     exe = find_blender(blender)
     cmd = [exe, '-b', '--factory-startup', '--python-exit-code', '1', '-P', RUNNER, '--',
            json.dumps(args)]
@@ -67,13 +75,13 @@ def run(args, blender=None, verbose=False):
             result = json.loads(line[len('FORGE_RESULT '):])
         elif line.startswith('FORGE_ERROR '):
             error = json.loads(line[len('FORGE_ERROR '):])
-    if verbose or (result is None and error is None):
+    if verbose:
         sys.stderr.write(proc.stdout[-6000:] + proc.stderr[-4000:])
     if error:
-        sys.stderr.write(error['traceback'])
-        raise SystemExit(f'forge: {error["error"]}')
+        raise ForgeError(error['error'], error['traceback'])
     if proc.returncode != 0 or result is None:
-        raise SystemExit(f'forge: Blender failed (exit code {proc.returncode})')
+        raise ForgeError(f'Blender failed (exit code {proc.returncode})',
+                         proc.stdout[-6000:] + proc.stderr[-4000:])
     return result
 
 
@@ -109,6 +117,8 @@ def _print_checks(checks):
     print('checks:')
     for c in checks:
         print(f'  {"ok  " if c["ok"] else "FAIL"} {c["rule"]:<10} {c["value"]} ({c["limit"]})')
+        if c.get('detail'):
+            print(f'       {c["detail"]}')
     return ok
 
 
@@ -160,6 +170,15 @@ def build(ctx):
 # ---------------------------------------------------------------- commands
 
 def main(argv=None):
+    try:
+        return _main(argv)
+    except ForgeError as e:
+        if e.details:
+            sys.stderr.write(e.details.rstrip() + '\n')
+        raise SystemExit(f'forge: {e}')
+
+
+def _main(argv=None):
     p = argparse.ArgumentParser(
         prog='forge',
         description='Headless Blender asset forge: build models from Python recipes, measure them, '
@@ -205,6 +224,20 @@ def main(argv=None):
     c.add_argument('--origin', choices=['base'], help='origin must be at the bottom center')
     recipe_opts(c)
 
+    cv = sub.add_parser('convert', help='convert a recipe or .fbx/.obj/.gltf model to .glb')
+    cv.add_argument('input')
+    cv.add_argument('-o', '--out', help='output .glb (default: <input name>.glb here)')
+    recipe_opts(cv)
+
+    u = sub.add_parser('ui', help='open the local web app (upload an image, get a model)')
+    u.add_argument('--dir', default='forge-workspace', help='workspace folder (default ./forge-workspace)')
+    u.add_argument('--port', type=int, default=5190)
+    u.add_argument('--no-browser', action='store_true', help="don't open a browser tab")
+
+    sk = sub.add_parser('skill', help='copy the agent skill (SKILL.md, API.md) into a skills folder')
+    sk.add_argument('dest', nargs='?', default=os.path.join('.claude', 'skills'),
+                    help='skills folder (default .claude/skills; ~/.claude/skills for all projects)')
+
     n = sub.add_parser('new', help='write a recipe template')
     n.add_argument('name')
     n.add_argument('--dir', default='.')
@@ -221,6 +254,14 @@ def main(argv=None):
         with open(path, 'w', encoding='utf-8') as fh:
             fh.write(TEMPLATE.format(name=a.name))
         print(path)
+        return 0
+
+    if a.cmd == 'skill':
+        dest = os.path.join(os.path.expanduser(a.dest), 'blender-forge')
+        os.makedirs(dest, exist_ok=True)
+        for name in ('SKILL.md', 'API.md'):
+            shutil.copyfile(os.path.join(HERE, 'skill', name), os.path.join(dest, name))
+        print(dest)
         return 0
 
     if a.cmd == 'doctor':
@@ -261,6 +302,18 @@ def main(argv=None):
                     human=not a.no_human)
         res = run(args, a.blender, a.verbose)
         print(json.dumps(res, indent=2) if a.json else res['preview'])
+        return 0
+
+    if a.cmd == 'ui':
+        from .ui.server import serve
+        serve(os.path.abspath(a.dir), a.port, a.blender, open_browser=not a.no_browser)
+        return 0
+
+    if a.cmd == 'convert':
+        out = a.out or f'{stem(a.input)}.glb'
+        args.update(input=os.path.abspath(a.input), out=os.path.abspath(out))
+        res = run(args, a.blender, a.verbose)
+        print(json.dumps(res, indent=2) if a.json else os.path.relpath(res['out']))
         return 0
 
     if a.cmd == 'inspect':

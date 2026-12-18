@@ -1,7 +1,9 @@
 """Measure models and check them against budgets."""
 
+import bmesh
 import bpy
 from mathutils import Vector
+from mathutils.bvhtree import BVHTree
 
 
 def _r(x, n=3):
@@ -37,6 +39,113 @@ def world_bounds(objects):
             hi = Vector((max(hi.x, p.x), max(hi.y, p.y), max(hi.z, p.z)))
             any_vert = True
     return (lo, hi) if any_vert else None
+
+
+def _islands(meshes):
+    """Connected pieces of all meshes in world space: [(verts [Vector], tris [(i, j, k)])].
+
+    Vertices at the same spot are welded first, so flat shading and UV seams do not split pieces.
+    """
+    out = []
+    for o in meshes:
+        bm = bmesh.new()
+        with _Evaluated(o) as me:
+            bm.from_mesh(me)
+        bm.transform(o.matrix_world)
+        bmesh.ops.remove_doubles(bm, verts=list(bm.verts), dist=1e-5)
+        bmesh.ops.triangulate(bm, faces=list(bm.faces))
+        bm.verts.index_update()
+        seen = set()
+        for start in bm.verts:
+            if start.index in seen:
+                continue
+            comp, stack = [], [start]
+            while stack:
+                v = stack.pop()
+                if v.index in seen:
+                    continue
+                seen.add(v.index)
+                comp.append(v)
+                stack.extend(e.other_vert(v) for e in v.link_edges)
+            local = {v.index: i for i, v in enumerate(comp)}
+            faces = {f for v in comp for f in v.link_faces}
+            tris = [tuple(local[v.index] for v in f.verts) for f in faces]
+            if tris:
+                out.append(([v.co.copy() for v in comp], tris))
+        bm.free()
+    return out
+
+
+def _inside(p, tree):
+    """Is point p inside the closed surface in tree? (ray parity along +Z)"""
+    hits, origin, d = 0, p.copy(), Vector((0.0, 0.0, 1.0))
+    for _ in range(64):
+        loc, _n, _i, _dist = tree.ray_cast(origin, d)
+        if loc is None:
+            break
+        hits += 1
+        origin = loc + d * 1e-5
+    return hits % 2 == 1
+
+
+def floating(meshes, touch=0.0005, ground=0.1):
+    """Groups of pieces with no chain of contact down to the ground: a head hovering over its
+    neck (with its hair and eyes stuck in it), a strap beside the wrist. Pieces are in contact
+    when they cut into each other, touch (within `touch` m) or one sits inside the other.
+    A piece rests on the ground when its bottom is within `ground` x the model's height of the
+    lowest point (rocks sunk to different depths still count). Returns [{center, size}] per
+    floating group."""
+    pieces = _islands(meshes)
+    if len(pieces) < 2:
+        return []
+    boxes = []
+    for vs, _ in pieces:
+        boxes.append((Vector((min(v.x for v in vs), min(v.y for v in vs), min(v.z for v in vs))),
+                      Vector((max(v.x for v in vs), max(v.y for v in vs), max(v.z for v in vs)))))
+    floor = min(lo.z for lo, _ in boxes)
+    reach = max(0.01, ground * (max(hi.z for _, hi in boxes) - floor))
+    trees = [BVHTree.FromPolygons(vs, tris) for vs, tris in pieces]
+
+    def near(i, j):
+        (a0, a1), (b0, b1) = boxes[i], boxes[j]
+        return all(a0[k] - touch <= b1[k] and b0[k] - touch <= a1[k] for k in range(3))
+
+    def contact(i, j):
+        if trees[i].overlap(trees[j]):
+            return True
+        if _inside(pieces[i][0][0], trees[j]) or _inside(pieces[j][0][0], trees[i]):
+            return True
+        return any(trees[j].find_nearest(v, touch)[0] is not None for v in pieces[i][0])
+
+    n = len(pieces)
+    links = {i: [] for i in range(n)}
+    for i in range(n):
+        for j in range(i + 1, n):
+            if near(i, j) and contact(i, j):
+                links[i].append(j)
+                links[j].append(i)
+    held = set()
+    stack = [i for i in range(n) if boxes[i][0].z <= floor + reach]
+    while stack:
+        i = stack.pop()
+        if i not in held:
+            held.add(i)
+            stack.extend(links[i])
+    out, seen = [], set(held)
+    for i in range(n):
+        if i in seen:
+            continue
+        group, stack = [], [i]
+        while stack:
+            k = stack.pop()
+            if k not in seen:
+                seen.add(k)
+                group.append(k)
+                stack.extend(links[k])
+        lo = Vector([min(boxes[k][0][c] for k in group) for c in range(3)])
+        hi = Vector([max(boxes[k][1][c] for k in group) for c in range(3)])
+        out.append({'center': [_r(c) for c in (lo + hi) / 2], 'size': _size(lo, hi)})
+    return out
 
 
 def _size(lo, hi):
@@ -85,6 +194,7 @@ def stats(objects):
                          for a in bpy.data.actions]
     out['images'] = [{'name': i.name, 'size': list(i.size)} for i in bpy.data.images
                      if i.type == 'IMAGE' and i.size[0] > 0]
+    out['floating'] = floating(meshes) if not arms else []
     return out
 
 
@@ -103,10 +213,12 @@ def check(st, rules):
     """Compare stats with rules; returns a list of {rule, ok, value, limit}.
 
     Rules: tris, verts, bones, materials (max numbers); size: {x|y|z: [min, max]}; weights (max
-    bone weights per vertex, default 4, the glTF limit); origin: 'base' (bottom center at 0).
+    bone weights per vertex, default 4, the glTF limit); origin: 'base' (bottom center at 0);
+    floating (max pieces hanging in the air, default 0; None turns the check off).
     """
     rules = dict(rules or {})
     rules.setdefault('weights', 4)
+    rules.setdefault('floating', 0)
     res = []
 
     def add(name, ok, value, limit):
@@ -121,6 +233,15 @@ def check(st, rules):
         v = (st.get('size') or {}).get(axis)
         ok = v is not None and (lo is None or v >= lo) and (hi is None or v <= hi)
         add(f'size.{axis}', ok, v, f'{"" if lo is None else lo}..{"" if hi is None else hi} m')
+    if rules.get('floating') is not None and 'floating' in st:
+        fl = st['floating']
+        r = {'rule': 'floating', 'ok': len(fl) <= rules['floating'], 'value': len(fl),
+             'limit': f'<= {rules["floating"]} pieces in the air; every part must cut into another or rest on the ground'}
+        if fl:
+            r['detail'] = '; '.join(
+                f'piece at ({c[0]:.2f}, {c[1]:.2f}, {c[2]:.2f}) m, {z["x"]:.2f} x {z["y"]:.2f} x {z["z"]:.2f} m'
+                for c, z in ((f['center'], f['size']) for f in fl[:8]))
+        res.append(r)
     if rules.get('origin') == 'base' and 'bounds' in st:
         lo, hi = st['bounds']['min'], st['bounds']['max']
         off = max(abs((lo[0] + hi[0]) / 2), abs((lo[1] + hi[1]) / 2), abs(lo[2]))

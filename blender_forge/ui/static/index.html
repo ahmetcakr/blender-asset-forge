@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>blender-forge</title>
+<link rel="stylesheet" href="/static/style.css">
+<script type="importmap">
+{ "imports": { "three": "/static/vendor/three/build/three.module.js",
+               "three/addons/": "/static/vendor/three/examples/jsm/" } }
+</script>
+</head>
+<body>
+<header class="top">
+  <div class="brand">blender-forge</div>
+  <div class="top-actions">
+    <button id="btn-new" class="primary">New from image</button>
+    <button id="btn-open">Open file</button>
+    <button id="btn-settings" class="ghost" title="Settings">Settings</button>
+  </div>
+  <input id="file-open" type="file" accept=".py,.glb,.fbx,.obj" hidden>
+</header>
+
+<main class="layout">
+  <aside class="gallery">
+    <div class="gallery-head">Models</div>
+    <ul id="gallery"></ul>
+    <p id="gallery-empty" class="muted small">Nothing yet. Start from an image.</p>
+  </aside>
+
+  <section class="stage">
+    <div id="empty" class="empty">
+      <div class="drop-hint">
+        <h1>Drop an image of an object</h1>
+        <p class="muted">blender-forge writes a recipe for it, builds it with Blender and shows the model here.
+          You can also open a recipe (.py) or a model (.glb, .fbx, .obj) to view and measure it.</p>
+        <div class="row">
+          <button class="primary" data-act="new">Choose an image</button>
+          <button data-act="open">Open a file</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="project" class="project" hidden>
+      <div class="project-head">
+        <div class="title-wrap">
+          <h2 id="p-name" title="Double-click to rename"></h2>
+          <div id="p-chips" class="chips"></div>
+        </div>
+        <div class="row">
+          <div class="seg" id="view-tabs">
+            <button data-view="3d" class="on">3D</button>
+            <button data-view="sheet">Sheet</button>
+            <button data-view="ref">Reference</button>
+          </div>
+          <a id="p-download" class="button" download>Download .glb</a>
+        </div>
+      </div>
+      <div class="views">
+        <div id="view-3d" class="view">
+          <div id="viewer" class="viewer"></div>
+          <div class="viewer-tools">
+            <button id="t-figure" class="toggle on" title="1.8 m figure for scale">Figure</button>
+            <button id="t-wire" class="toggle" title="Show triangles">Wire</button>
+            <button id="t-reset" title="Reset the camera">Reset</button>
+          </div>
+          <div id="no-model" class="placeholder muted" hidden>No model yet.</div>
+        </div>
+        <div id="view-sheet" class="view" hidden><img id="sheet-img" alt="Preview sheet"></div>
+        <div id="view-ref" class="view" hidden><img id="ref-img" alt="Reference image"></div>
+        <div id="busy" class="busy" hidden>
+          <span class="spinner"></span><span id="busy-text">Working</span>
+          <button id="btn-stop" class="ghost">Stop</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <aside class="side" id="side" hidden>
+    <div class="seg tabs" id="side-tabs">
+      <button data-tab="chat" class="on">Chat</button>
+      <button data-tab="recipe">Recipe</button>
+      <button data-tab="info">Info</button>
+    </div>
+    <div id="tab-chat" class="tab">
+      <ol id="chat" class="chat"></ol>
+      <form id="chat-form" class="chat-form">
+        <textarea id="chat-input" rows="3" placeholder="Ask for a change: make it rustier, 1 m tall, add a handle…"></textarea>
+        <button class="primary" type="submit">Send</button>
+      </form>
+      <p id="chat-off" class="muted small pad" hidden>Opened model files can be viewed and measured.
+        To change a model by chat, start from an image or open a recipe.</p>
+    </div>
+    <div id="tab-recipe" class="tab" hidden>
+      <textarea id="code" class="code" spellcheck="false" wrap="off" placeholder="No recipe yet."></textarea>
+      <div class="row pad">
+        <button id="btn-build" class="primary">Build</button>
+        <span class="muted small">Saves recipe.py and rebuilds the model.</span>
+      </div>
+    </div>
+    <div id="tab-info" class="tab pad" hidden></div>
+  </aside>
+</main>
+
+<dialog id="dlg-new">
+  <form method="dialog" id="new-form">
+    <h3>New model from an image</h3>
+    <label class="drop" id="new-drop">
+      <input id="new-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+      <img id="new-preview" alt="" hidden>
+      <span id="new-drop-text">Drop an image here, or click to choose (PNG, JPEG or WebP; big ones are scaled down)</span>
+    </label>
+    <label>Name <input id="new-name" type="text" placeholder="oil barrel"></label>
+    <label><span>Note for the modeler <span class="muted">(optional)</span></span>
+      <textarea id="new-note" rows="3" placeholder="What is it, how big is it, which style? e.g. a rusty oil drum, about 90 cm tall, low-poly"></textarea>
+    </label>
+    <label>Engine
+      <select id="new-engine">
+        <option value="claude-code">Claude Code (your Claude Code sign-in)</option>
+        <option value="api">Claude API (API key, billed per use)</option>
+      </select>
+    </label>
+    <p id="new-error" class="error small" hidden></p>
+    <div class="row end">
+      <button value="cancel" formnovalidate>Cancel</button>
+      <button id="new-go" class="primary" value="go">Generate</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-settings">
+  <form method="dialog" id="settings-form">
+    <h3>Settings</h3>
+    <fieldset>
+      <legend>Default engine</legend>
+      <label class="radio"><input type="radio" name="engine" value="claude-code"> Claude Code CLI</label>
+      <p class="muted small" id="s-cc-status"></p>
+      <label><span>Claude Code path <span class="muted">(empty: find it)</span></span><input id="s-claude-path" type="text"></label>
+      <label><span>Model <span class="muted">(empty: Claude Code's default)</span></span><input id="s-cli-model" type="text" placeholder="opus"></label>
+      <label class="radio"><input type="radio" name="engine" value="api"> Claude API</label>
+      <p class="muted small" id="s-api-status"></p>
+      <label><span>API key <span class="muted">(empty: ANTHROPIC_API_KEY or an <code>ant auth login</code> profile)</span></span>
+        <input id="s-api-key" type="password" autocomplete="off"></label>
+      <label>Model <input id="s-api-model" type="text"></label>
+      <label>Effort
+        <select id="s-effort"><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select>
+      </label>
+      <p class="muted small">Settings, including the key, stay on this computer in <code id="s-path"></code>.</p>
+    </fieldset>
+    <div class="row end">
+      <button value="cancel" formnovalidate>Cancel</button>
+      <button class="primary" value="save">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" hidden></div>
+<script type="module" src="/static/app.js"></script>
+</body>
+</html>

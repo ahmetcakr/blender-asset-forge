@@ -46,7 +46,10 @@ The ground is a 1 m checkerboard. Check:
 - Use `ctx.rng` / `ctx.random('salt')` for all randomness. Never `random`, `time` or the file
   system: the same seed must give the same bytes.
 - Spend triangles on the silhouette. Flat faces and vertex colors carry the rest. Typical
-  budgets: small prop 100–600, large prop 500–2000, weapon 200–800, hero piece up to 5000.
+  budgets: small prop 100–600, large prop 500–2000, weapon 200–800, character 1500–4000,
+  hero piece up to 5000.
+- People, animals and creatures are one `skin()` body plus a sphere head, never stacked boxes
+  and cylinders (see "People, animals and creatures" in API.md).
 - Build from overlapping closed parts. Weld (`merge`) only when parts must share a surface.
 - Make variants with `params` (color, size, damage) instead of copying recipes.
 - Paint first, then `blotches`, then `weather` once, then `done()`.
@@ -71,5 +74,8 @@ when a budget check fails.
 
 - *Blender not found*: set `BLENDER=/path/to/blender` or pass `--blender`.
 - *A recipe error*: the traceback points at the line in the recipe.
+- *`floating` fails*: a group of parts hangs in the air at the place it names (a head above
+  its neck, a strap beside a wrist). Push the part into what holds it; it must cut in, not just
+  touch. Things that really are apart and off the ground can set `'floating': None` in the budget.
 - *Imported models look huge*: many packs are not in meters, and some games scale models at load.
   `inspect` reports what is in the file. Say so instead of guessing.

@@ -4,13 +4,13 @@ The last stdout line starting with FORGE_RESULT carries the JSON result; FORGE_E
 failure. Blender exits with code 1 on an exception (--python-exit-code 1).
 """
 
-import importlib.util
 import json
 import os
 import random
 import sys
 import time
 import traceback
+import types
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -54,10 +54,14 @@ def _cast(text, default):
 
 
 def load_recipe(path):
-    spec = importlib.util.spec_from_file_location('forge_recipe', path)
-    mod = importlib.util.module_from_spec(spec)
+    # Compiled from the source every time: an import would reuse __pycache__, which can be stale
+    # when a recipe is saved twice in one second with the same length (the editor's Build button).
+    with open(path, encoding='utf-8') as fh:
+        source = fh.read()
+    mod = types.ModuleType('forge_recipe')
+    mod.__file__ = path
     sys.modules['forge_recipe'] = mod
-    spec.loader.exec_module(mod)
+    exec(compile(source, path, 'exec'), mod.__dict__)
     if not callable(getattr(mod, 'build', None)):
         raise ValueError(f'{path}: a recipe must define build(ctx)')
     return mod
@@ -137,12 +141,19 @@ def cmd_check(a):
     return {'input': os.path.abspath(a['input']), 'stats': st, 'checks': measure.check(st, rules)}
 
 
+def cmd_convert(a):
+    objs, _ = _load_any(a['input'], a.get('seed'), a.get('params'))
+    roots = [o for o in objs if o.parent is None]
+    scene.export_glb(roots, a['out'])
+    return {'out': os.path.abspath(a['out']), 'bytes': os.path.getsize(a['out'])}
+
+
 def cmd_doctor(a):
     return {'blender': bpy.app.version_string, 'python': sys.version.split()[0],
             'gltf': hasattr(bpy.ops.export_scene, 'gltf')}
 
 
-COMMANDS = {'build': cmd_build, 'preview': cmd_preview, 'inspect': cmd_inspect, 'check': cmd_check,
+COMMANDS = {'convert': cmd_convert, 'build': cmd_build, 'preview': cmd_preview, 'inspect': cmd_inspect, 'check': cmd_check,
             'doctor': cmd_doctor}
 
 

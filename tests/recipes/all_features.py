@@ -4,7 +4,8 @@ import math
 
 import forge as f
 
-META = {'name': 'all_features', 'origin': 'keep', 'params': {'x': 0.0}}
+META = {'name': 'all_features', 'origin': 'keep', 'params': {'x': 0.0},
+        'budget': {'floating': None}}   # a sampler: its parts sit side by side in the air
 
 
 def build(ctx):
@@ -40,5 +41,15 @@ def build(ctx):
     arm.mirror('X', about=x)                                                                 # mirror
     for i in range(3):                                                                       # copies
         arm.copy().move(0, 0.25 * (i + 1), 0).paint('#95a5a6')
+    # Color helpers take hex and give hex, ready for color=.
+    m.box((0.2, 0.2, 0.2), at=(x + 0.7, 0, 0), color=f.mix('#ff0000', '#0000ff', 0.5), anchor='base')
+    m.box((0.2, 0.2, 0.2), at=(x + 1.0, 0, 0), color=f.shade('#808080', 0.5), anchor='base')
+    # organic: two pieces (each needs its own root), flat sections, per-link colors, paint_where
+    body = m.skin({'a': ((x + 1.5, 0, 0.1), 0.1), 'b': ((x + 1.5, 0, 0.5), (0.12, 0.06)),
+                   'c': ((x + 1.7, 0, 0.6), 0.05), 'd': ((x + 2.0, 0, 0.1), 0.05),
+                   'e': ((x + 2.0, 0, 0.4), 0.05)},
+                  [('a', 'b', '#2255aa'), ('b', 'c', '#d9a27c'), ('d', 'e')], subdiv=1, smooth=0.5)
+    body.paint_where('#111111', lambda c: c.z < 0.05)
+    body.paint_where('#eeeeee', lambda c: c.z > 0.55, per='face')
     m.weather(ctx.rng)
     return m.done()

@@ -39,11 +39,17 @@ def to_hex(lin):
     return '#' + ''.join(f'{round(_linear_to_srgb(c) * 255):02x}' for c in lin[:3])
 
 
-def mix(a, b, t):
-    """Mix two linear colors (tuples); t=0 -> a, t=1 -> b."""
+def mix_linear(a, b, t):
+    """Mix two linear (r, g, b, a) tuples; t=0 -> a, t=1 -> b. Used inside the mesh code."""
     return tuple(x + (y - x) * t for x, y in zip(a, b))
 
 
-def scale(c, k):
-    """Multiply the RGB of a linear color by k (alpha kept)."""
-    return (c[0] * k, c[1] * k, c[2] * k, c[3])
+def mix(a, b, t):
+    """Mix two colors in any form recipes use; returns '#rrggbb'. t=0 -> a, t=1 -> b."""
+    return to_hex(mix_linear(linear(a), linear(b), t))
+
+
+def shade(c, k):
+    """A color made k times brighter (k < 1 darker); returns '#rrggbb'."""
+    r, g, b, _ = linear(c)
+    return to_hex((r * k, g * k, b * k))

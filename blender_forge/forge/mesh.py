@@ -212,6 +212,25 @@ class Part:
                 loop[layer] = lin
         return self
 
+    def paint_where(self, color, test, per='corner'):
+        """Paint where test(Vector) -> bool: collars, cuffs, belts, soles, hair lines.
+
+        per='corner' tests each face corner, so a border across a face blends over that face
+        (smooth on organic shapes); per='face' tests face centers for crisp, blocky borders.
+        """
+        lin = _color.linear(color)
+        layer = self.mesh.layer
+        for f in self.faces:
+            if per == 'face':
+                if test(f.calc_center_median()):
+                    for loop in f.loops:
+                        loop[layer] = lin
+            else:
+                for loop in f.loops:
+                    if test(loop.vert.co):
+                        loop[layer] = lin
+        return self
+
     def gradient(self, start, end, axis='Z'):
         """Paint a gradient from `start` (low end of the axis) to `end` (high end)."""
         i = 'XYZ'.index(axis.upper())
@@ -221,7 +240,7 @@ class Part:
         span = (hi[i] - lo[i]) or 1.0
         for f in self.faces:
             for loop in f.loops:
-                loop[layer] = _color.mix(a, b, (loop.vert.co[i] - lo[i]) / span)
+                loop[layer] = _color.mix_linear(a, b, (loop.vert.co[i] - lo[i]) / span)
         return self
 
 
@@ -424,6 +443,92 @@ class Mesh:
             self.bm.faces.new(rings[-1])
         return self._part([v for r in rings for v in r], color)
 
+    def skin(self, nodes, links, color=DEFAULT_COLOR, subdiv=1, smooth=0.0):
+        """One seamless organic surface around a stick figure: bodies, limbs, creatures, trees.
+
+        nodes: {name: ((x, y, z), radius)}; radius is a number or (rx, ry) for flat sections.
+        links: [(a, b), ...] or [(a, b, color), ...] joining node names. Each face gets the color
+        of the link it wraps (the nearest one), so the arm can be skin and the torso the shirt.
+        Limbs flow into the torso with real joints, unlike primitives stuck together.
+        subdiv: 0 boxy, 1 low-poly rounded (default), 2 smooth (4x the triangles).
+        smooth: 0..1 rounds branch joints (shoulders, hips) more.
+        """
+        names = list(nodes)
+        index = {n: i for i, n in enumerate(names)}
+        for link in links:
+            for n in link[:2]:
+                if n not in index:
+                    raise ValueError(f'skin: link names unknown node {n!r}')
+        pts = [Vector(nodes[n][0]) for n in names]
+        radii = []
+        for n in names:
+            r = nodes[n][1]
+            r = (float(r), float(r)) if isinstance(r, (int, float)) else (float(r[0]), float(r[1]))
+            # subdivision pulls the skin's square sections in by about a tenth: give it back so
+            # the radius asked for is the radius you get
+            k = 1.1 if subdiv > 0 else 1.0
+            radii.append((r[0] * k, r[1] * k))
+        me = bpy.data.meshes.new('_forge_skin')
+        me.from_pydata([tuple(p) for p in pts], [(index[l[0]], index[l[1]]) for l in links], [])
+        obj = bpy.data.objects.new('_forge_skin', me)
+        bpy.context.scene.collection.objects.link(obj)
+        try:
+            mod = obj.modifiers.new('skin', 'SKIN')
+            mod.branch_smoothing = max(0.0, min(1.0, smooth))
+            data = me.skin_vertices[0].data
+            for i, r in enumerate(radii):
+                data[i].radius = r
+                data[i].use_root = False
+            # one root per connected piece, else the skin modifier fails
+            seen = set()
+            adj = {i: set() for i in range(len(names))}
+            for l in links:
+                a, b = index[l[0]], index[l[1]]
+                adj[a].add(b)
+                adj[b].add(a)
+            for i in range(len(names)):
+                if i in seen:
+                    continue
+                data[i].use_root = True
+                stack = [i]
+                while stack:
+                    k = stack.pop()
+                    if k not in seen:
+                        seen.add(k)
+                        stack.extend(adj[k] - seen)
+            if subdiv > 0:
+                sub = obj.modifiers.new('sub', 'SUBSURF')
+                sub.levels = sub.render_levels = int(subdiv)
+            dg = bpy.context.evaluated_depsgraph_get()
+            ev = obj.evaluated_get(dg)
+            out = ev.to_mesh()
+            vs = [self.bm.verts.new(v.co.copy()) for v in out.vertices]
+            faces = [self.bm.faces.new([vs[i] for i in p.vertices]) for p in out.polygons]
+            ev.to_mesh_clear()
+        finally:
+            bpy.data.objects.remove(obj)
+            bpy.data.meshes.remove(me)
+        # color each face by the link whose tube it lies on (distance to the axis minus radius)
+        segs = []
+        for l in links:
+            a, b = index[l[0]], index[l[1]]
+            col = _color.linear(l[2] if len(l) > 2 else color)
+            segs.append((pts[a], pts[b], sum(radii[a]) / 2, sum(radii[b]) / 2, col))
+        layer = self.layer
+        default = _color.linear(color)
+        for f in faces:
+            c = f.calc_center_median()
+            best, lin = None, default
+            for a, b, ra, rb, col in segs:
+                ab = b - a
+                t = 0.0 if ab.length_squared < 1e-12 else max(0.0, min(1.0, (c - a).dot(ab) / ab.length_squared))
+                d = (c - (a + ab * t)).length - (ra + (rb - ra) * t)
+                if best is None or d < best:
+                    best, lin = d, col
+            for loop in f.loops:
+                loop[layer] = lin
+        return Part(self, vs)
+
     # -- whole-mesh operations
     def merge(self, distance=0.0005):
         """Weld vertices closer than `distance` (joins touching parts into one surface)."""
@@ -507,7 +612,7 @@ class Mesh:
         for loop, n, k in work:
             t = _smoothstep(lo, hi, n) * strength * k
             if t > 0:
-                loop[layer] = _color.mix(tuple(loop[layer]), lin, t)
+                loop[layer] = _color.mix_linear(tuple(loop[layer]), lin, t)
         return self
 
     def done(self, smooth_angle=None):

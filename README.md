@@ -31,6 +31,35 @@ preview: oil_barrel.png
 
 ![Preview sheet: front and side views with a 1.8 m figure, and two 3/4 close-ups](docs/preview_sheet.png)
 
+## The web app: from an image to a model
+
+```bash
+forge ui            # opens http://127.0.0.1:5190
+```
+
+Drop a picture of an object. An agent writes a recipe for it, builds it, compares the preview with
+your picture, and fixes it. The model then appears in a 3D viewer next to a 1.8 m figure.
+
+![The web app: a seal stone made from a reference picture](docs/ui.png)
+
+After that:
+
+- **Chat** to change it ("make it rustier", "1 m tall", "add a handle").
+- **Edit the recipe** by hand and rebuild.
+- **Open** any `.glb`, `.fbx`, `.obj` or recipe to view and measure it.
+- **Browse** every model you made, and download the `.glb`.
+
+Two engines, chosen in Settings:
+
+| Engine | Needs | Cost |
+|---|---|---|
+| Claude Code CLI (default) | [Claude Code](https://claude.com/claude-code) installed and signed in | your Claude Code plan |
+| Claude API | `pip install 'blender-forge[api]'` and an API key (or `ant auth login`) | billed per use |
+
+The app listens on `127.0.0.1` only. The Claude Code engine may only read and write files in the
+model's folder and run `./forge`. Settings, including an API key, stay on your computer in
+`~/.config/blender-forge/settings.json`. Everything you make is kept in `./forge-workspace/`.
+
 ## Why not drive Blender live?
 
 Live control (an MCP server talking to an open Blender) is great for exploring. For a game's asset
@@ -51,8 +80,10 @@ tested yet) and **Python 3.10+**. blender-forge has no Python dependencies.
 
 ```bash
 pipx install git+https://github.com/ahmetcakr/blender-forge
+# with the Claude API engine for the web app:
+pipx install 'blender-forge[api] @ git+https://github.com/ahmetcakr/blender-forge'
 # or, from a clone:
-pip install -e .
+pip install -e '.[api]'
 forge doctor        # finds Blender; set BLENDER=/path/to/blender if it doesn't
 ```
 
@@ -85,7 +116,7 @@ The modeling API is small:
 - **Finishing:** `blotches` (rust, moss, soot) and `weather` (worn edges, dirty cavities, ground shadow), baked into vertex colors.
 
 Plain `bpy` works too: return any objects, and their modifiers are applied at export. Full
-reference: [skills/blender-forge/API.md](skills/blender-forge/API.md).
+reference: [blender_forge/skill/API.md](blender_forge/skill/API.md).
 
 ## Commands
 
@@ -94,6 +125,9 @@ forge build RECIPE [-o OUT.glb] [--preview [PNG]] [--seed N] [--param key=value]
 forge preview RECIPE|MODEL [-o PNG] [--size PX] [--no-human]
 forge inspect RECIPE|MODEL
 forge check MODEL [--tris N] [--x|--y|--z MIN:MAX] [--bones N] [--materials N] [--origin base]
+forge convert RECIPE|MODEL [-o OUT.glb]
+forge ui [--dir WORKSPACE] [--port 5190]
+forge skill [DEST]
 forge new NAME [--dir DIR]
 forge doctor
 ```
@@ -103,13 +137,13 @@ audit assets from any source. Put `--json` before the command for machine-readab
 
 ## Use it with a coding agent
 
-The skill in [skills/blender-forge/](skills/blender-forge/) teaches the loop: write a recipe,
-build it, look at the preview, fix it, and repeat.
+The skill in [blender_forge/skill/](blender_forge/skill/) teaches the loop: write a recipe, build
+it, look at the preview, fix it, and repeat.
 
-- **Claude Code:** copy `skills/blender-forge` to `.claude/skills/` in your project, or to
-  `~/.claude/skills/` to use it everywhere.
-- **Other agents** (Codex, Cursor, ...): point your `AGENTS.md` or rules file at
-  `skills/blender-forge/SKILL.md`.
+- **Claude Code:** `forge skill` copies it to `.claude/skills/blender-forge/` in your project;
+  `forge skill ~/.claude/skills` installs it for every project.
+- **Other agents** (Codex, Cursor, ...): `forge skill <folder>`, then point your `AGENTS.md` or
+  rules file at the copied `SKILL.md`.
 
 ## Conventions
 
@@ -121,7 +155,7 @@ build it, look at the preview, fix it, and repeat.
 ## Tests
 
 ```bash
-python -m unittest discover -s tests -v    # runs the real CLI and Blender; ~15 s
+python -m unittest discover -s tests -v    # runs the real CLI, Blender and the web server; ~30 s
 ```
 
 ## Roadmap
