@@ -240,12 +240,115 @@ def parse_focus(spec, shift=None):
     return out
 
 
-def render_sheet(objects, out_path, size=512, human=True, focus=None, look='auto'):
+def match_reference(objects, shift, size=512):
+    """Lay an orthographic front render of the model over META['reference'] in its mapping.
+
+    Returns (stats, tiles): stats = {'iou', 'model_in_ref', 'ref_in_model', 'offset_px'}, where
+    offset_px is how far the model's silhouette center sits from the picture's (picture pixels,
+    +x right, +y down); tiles = (overlay, diff) size x size RGBA arrays, bottom row first. None
+    when there is no reference mapping."""
+    from . import reference
+    spec = reference.SPEC
+    if not spec or 'px' not in spec or 'to' not in spec:
+        return None
+    m = reference.mapping(None, None, 'reference')
+    pic = reference.pixels(reference.path(None, 'reference'))
+    H, W = pic.shape[:2]
+    sx = shift.x if shift is not None else 0.0
+    sz = shift.z if shift is not None else 0.0
+    (ua, za), (ub, zb) = reference.to_model(0, 0, m), reference.to_model(W, H, m)
+    ulo, uhi, zlo, zhi = min(ua, ub) - sx, max(ua, ub) - sx, min(za, zb) - sz, max(za, zb) - sz
+    flip_x, flip_y = ub < ua, zb > za     # picture x grows with -X, or picture y grows with +Z
+    rx, ry = (size, max(2, round(size * H / W))) if W >= H else (max(2, round(size * W / H)), size)
+    b = world_bounds(objects)
+    s = bpy.context.scene
+    _setup_render(size, _color_source(objects))
+    s.render.resolution_x, s.render.resolution_y = rx, ry
+    s.render.film_transparent = True
+    s.display.shading.show_shadows = False
+    cam = _camera()
+    cam.data.type = 'ORTHO'
+    cam.data.ortho_scale = max(uhi - ulo, zhi - zlo)
+    cam.data.clip_start = 0.01
+    cam.data.clip_end = 1000
+    cam.location = ((ulo + uhi) / 2, (b[0].y if b else 0) - 50, (zlo + zhi) / 2)
+    cam.rotation_euler = (math.radians(90), 0, 0)
+    tmp = tempfile.mkdtemp(prefix='forge_match_')
+    p = os.path.join(tmp, 'front.png')
+    s.render.filepath = p
+    try:
+        bpy.ops.render.render(write_still=True)
+        img = bpy.data.images.load(p)
+        a = np.empty(rx * ry * 4, dtype=np.float32)
+        img.pixels.foreach_get(a)
+        bpy.data.images.remove(img)
+    finally:
+        bpy.data.objects.remove(cam, do_unlink=True)
+        s.render.film_transparent = False
+        if os.path.exists(p):
+            os.remove(p)
+        os.rmdir(tmp)
+    model = a.reshape(ry, rx, 4)[::-1]            # row 0 at the top, like the picture
+    if flip_x:
+        model = model[:, ::-1]
+    if flip_y:
+        model = model[::-1]
+    # the picture, sampled at the render's pixel centers
+    ys = np.minimum(((np.arange(ry) + 0.5) * H / ry).astype(int), H - 1)
+    xs = np.minimum(((np.arange(rx) + 0.5) * W / rx).astype(int), W - 1)
+    ref = pic[ys][:, xs]
+    rmask = reference.object_field(ref) > 0
+    mmask = model[..., 3] > 0.5
+    both = (rmask & mmask).sum()
+    nm, nr = mmask.sum(), rmask.sum()
+    union = (rmask | mmask).sum()
+
+    def center(mask):
+        yy, xx = np.nonzero(mask)
+        return (xx.mean() + 0.5) * W / rx, (yy.mean() + 0.5) * H / ry
+
+    stats = {'iou': round(float(both / union), 3) if union else 0.0,
+             'model_in_ref': round(float(both / nm), 3) if nm else 0.0,
+             'ref_in_model': round(float(both / nr), 3) if nr else 0.0}
+    if nm and nr:
+        (mx, my), (px_, py_) = center(mmask), center(rmask)
+        stats['offset_px'] = [round(float(mx - px_), 1), round(float(my - py_), 1)]
+
+    # overlay: the picture with the model's outline drawn on it (and a light tint inside)
+    bg = np.array(BACKGROUND, dtype=np.float32)
+    over = ref[..., :3] * ref[..., 3:4] + bg * (1 - ref[..., 3:4])
+    over = np.where(mmask[..., None], over * 0.8 + np.array((1.0, 0.55, 0.1), dtype=np.float32) * 0.2, over)
+    grow = mmask.copy()
+    for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)):
+        grow |= np.roll(np.roll(mmask, dy, 0), dx, 1)
+    shrink = mmask.copy()
+    for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+        shrink &= np.roll(np.roll(mmask, dy, 0), dx, 1)
+    over[grow & ~shrink] = (1.0, 0.35, 0.05)
+    # diff: grey both, red model only, blue picture only
+    diff = np.empty((ry, rx, 3), dtype=np.float32)
+    diff[:] = bg * 0.9
+    diff[rmask & mmask] = (0.55, 0.55, 0.55)
+    diff[mmask & ~rmask] = (0.85, 0.2, 0.15)
+    diff[rmask & ~mmask] = (0.2, 0.4, 0.9)
+
+    def tile(rgb):
+        t = np.ones((size, size, 4), dtype=np.float32)
+        t[..., :3] = BACKGROUND
+        oy, ox = (size - ry) // 2, (size - rx) // 2
+        t[oy:oy + ry, ox:ox + rx, :3] = rgb
+        return t[::-1].copy()                   # Blender rows start at the bottom
+    return stats, (tile(over), tile(diff))
+
+
+def render_sheet(objects, out_path, size=512, human=True, focus=None, look='auto', overlay=None):
     """Render the six-view sheet of `objects` to out_path (PNG). Returns the path.
 
     focus: [(Vector, radius)] for the close-up tile (see parse_focus); None = top quarter.
     look: 'auto' (PBR with reflections when the model has metal, gloss or glow, else the fast
     flat look), 'pbr' or 'flat'.
+    overlay: the two tiles from match_reference(); they become a fourth column (the model's
+    outline in orange on the reference picture on top, silhouette difference below).
     """
     b = world_bounds(objects)
     if b is None:
@@ -385,11 +488,16 @@ def render_sheet(objects, out_path, size=512, human=True, focus=None, look='auto
         # Blender rows start at the bottom: first two points go in the upper half
         detail = pad(np.concatenate([np.concatenate(cells[2:4], axis=1), np.concatenate(cells[0:2], axis=1)], axis=0))
     front, side, front34, back34, above = views
-    top_row = np.concatenate([front, side, above], axis=1)
-    bottom_row = np.concatenate([front34, back34, detail], axis=1)
+    top = [front, side, above]
+    bottom = [front34, back34, detail]
+    if overlay is not None:
+        top.append(frame(overlay[0].copy()))
+        bottom.append(frame(overlay[1].copy()))
+    top_row = np.concatenate(top, axis=1)
+    bottom_row = np.concatenate(bottom, axis=1)
     sheet = np.concatenate([bottom_row, top_row], axis=0)  # Blender images start at the bottom row
 
-    img = bpy.data.images.new('forge_sheet', size * 3, size * 2, alpha=False)
+    img = bpy.data.images.new('forge_sheet', size * len(top), size * 2, alpha=False)
     img.pixels.foreach_set(sheet.ravel())
     out_path = os.path.abspath(out_path)
     os.makedirs(os.path.dirname(out_path), exist_ok=True)

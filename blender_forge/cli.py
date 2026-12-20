@@ -53,6 +53,21 @@ def find_blender(explicit=None):
                      '--blender PATH or the BLENDER environment variable.')
 
 
+def hdri_dir(blender=None):
+    """Blender's bundled CC0 world HDRIs (studiolights/world), or None. The preview lights with these."""
+    try:
+        exe = os.path.realpath(find_blender(blender))
+    except SystemExit:
+        return None
+    here = os.path.dirname(exe)
+    tail = ('datafiles', 'studiolights', 'world')
+    found = []
+    for root in (here, os.path.join(here, '..', 'Resources'), '/usr/share/blender'):
+        found += glob(os.path.join(root, '*', *tail))
+    found = [d for d in found if os.path.isfile(os.path.join(d, 'interior.exr'))]
+    return os.path.normpath(sorted(found)[-1]) if found else None
+
+
 # ---------------------------------------------------------------- running
 
 class ForgeError(Exception):
@@ -167,6 +182,38 @@ def build(ctx):
 '''
 
 
+def describe(r):
+    """forge analyze's result as short text, for people and agents."""
+    o, li = r['object'], r['lighting']
+    lines = [f'picture {r["image"]["width"]} x {r["image"]["height"]} px, background {r["background"]}',
+             f'object box {o["box_px"]} ({o["size_px"][0]} x {o["size_px"][1]} px), {o["axis"]}, '
+             f'tilt {o["tilt_deg"]} deg, aspect {o["aspect"]}:1',
+             f'lighting: left-right {li["left_minus_right"]:+}, top-bottom {li["top_minus_bottom"]:+}, '
+             f'highlights {li["highlights"]:.0%}, deep shadow {li["deep_shadow"]:.0%}',
+             'colors: ' + ', '.join(f'{c["hex"]} {c["share"]:.0%}' for c in r['colors']),
+             f'bands along the {o["axis"]} axis, {"top to bottom" if o["axis"] == "vertical" else "left to right"}:']
+    for b in r['bands']:
+        wd = b['width_px']
+        line = (f'  {b["n"]}. px {b["from_px"]}-{b["to_px"]} ({b["share_of_length"]:.0%} of length), '
+                f'width max {wd["max"]} mean {wd["mean"]} profile {wd["profile"]}, '
+                f'colors {" ".join(c["hex"] for c in b["colors"])}, lum {b["luminance"]} contrast {b["contrast"]} '
+                f'sat {b["saturation"]}, symmetry {b["symmetry"]}, left-right {b["left_minus_right"]:+}')
+        for kind in ('bright_spots', 'dark_spots'):
+            sp = b.get(kind) or {}
+            name = kind.replace('_', ' ')
+            if sp.get('row'):
+                rw = sp['row']
+                line += (f'; {rw["count"]} {name} in a line ({rw["size_px"]} px, every {rw["spacing_px"]} px) at '
+                         + ' '.join(f'({x:.0f},{y:.0f})' for x, y in rw['at_px']))
+            if sp.get('texture'):
+                line += f'; {name}: {sp["texture"]}'
+            elif sp.get('other_at_px'):
+                line += f'; {name} at ' + ' '.join(f'({x:.0f},{y:.0f})' for x, y in sp['other_at_px'][:8])
+        lines.append(line)
+    lines += ['note: ' + n for n in r.get('notes', [])]
+    return '\n'.join(lines)
+
+
 # ---------------------------------------------------------------- commands
 
 def main(argv=None):
@@ -192,6 +239,8 @@ def _main(argv=None):
     def recipe_opts(sp):
         sp.add_argument('--seed', type=int, help='random seed (default: META["seed"] or 0)')
         sp.add_argument('--param', action='append', metavar='KEY=VALUE', help='override a recipe parameter')
+        sp.add_argument('--draft', action='store_true',
+                        help='bake wear and projected pictures small and quick, while iterating')
 
     def preview_opts(sp):
         sp.add_argument('--size', type=int, default=512, help='pixels per view (default 512)')
@@ -230,6 +279,11 @@ def _main(argv=None):
     cv.add_argument('input')
     cv.add_argument('-o', '--out', help='output .glb (default: <input name>.glb here)')
     recipe_opts(cv)
+
+    an = sub.add_parser('analyze', help='measure a reference picture: bands, sizes in px, colors, spots')
+    an.add_argument('input', help='a .png, .jpg or .webp picture')
+    an.add_argument('-o', '--out', help='also write the result as JSON here')
+    an.add_argument('--image', metavar='PNG', help='write a copy of the picture with the bands numbered')
 
     u = sub.add_parser('ui', help='open the local web app (upload an image, get a model)')
     u.add_argument('--dir', default='forge-workspace', help='workspace folder (default ./forge-workspace)')
@@ -278,7 +332,8 @@ def _main(argv=None):
         return 0
 
     stem = lambda path: os.path.splitext(os.path.basename(path))[0]  # noqa: E731
-    args = {'cmd': a.cmd, 'seed': getattr(a, 'seed', None), 'params': _params(getattr(a, 'param', None))}
+    args = {'cmd': a.cmd, 'seed': getattr(a, 'seed', None), 'params': _params(getattr(a, 'param', None)),
+            'draft': getattr(a, 'draft', False)}
 
     if a.cmd == 'build':
         out = a.out or f'{stem(a.recipe)}.glb'
@@ -304,6 +359,17 @@ def _main(argv=None):
                     human=not a.no_human, look=a.look)
         res = run(args, a.blender, a.verbose)
         print(json.dumps(res, indent=2) if a.json else res['preview'])
+        return 0
+
+    if a.cmd == 'analyze':
+        args.update(input=os.path.abspath(a.input))
+        if a.image:
+            args['image'] = os.path.abspath(a.image)
+        res = run(args, a.blender, a.verbose)
+        if a.out:
+            with open(a.out, 'w', encoding='utf-8') as fh:
+                json.dump(res, fh, indent=1)
+        print(json.dumps(res, indent=2) if a.json else describe(res))
         return 0
 
     if a.cmd == 'ui':

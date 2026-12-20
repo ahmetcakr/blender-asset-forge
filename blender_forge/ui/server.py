@@ -24,7 +24,8 @@ from .store import IMAGE_TYPES, MODEL_TYPES, Settings, Store
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static')
 MAX_BODY = 40 * 1024 * 1024
 MAX_IMAGE = 5 * 1024 * 1024   # the Claude API takes images up to 5 MB
-SERVED = {'model.glb': 'model/gltf-binary', 'preview.png': 'image/png', 'recipe.py': 'text/plain; charset=utf-8'}
+SERVED = {'model.glb': 'model/gltf-binary', 'preview.png': 'image/png', 'recipe.py': 'text/plain; charset=utf-8',
+          'analysis.png': 'image/png', 'analysis.md': 'text/markdown; charset=utf-8'}
 SERVED.update({'reference' + ext: media for ext, media in IMAGE_TYPES.items()})
 
 mimetypes.add_type('text/javascript', '.js')
@@ -50,6 +51,16 @@ class App:
         self.blender = blender
         self.jobs = {}
         self.lock = threading.Lock()
+        self._hdri = False
+
+    def hdri_dir(self):
+        if self._hdri is False:
+            self._hdri = cli.hdri_dir(self.blender)
+        return self._hdri
+
+    def hdris(self):
+        d = self.hdri_dir()
+        return sorted(f[:-4] for f in os.listdir(d) if f.endswith('.exr')) if d else []
 
     # ------------------------------------------------------------ jobs
     def start(self, project, label, fn):
@@ -87,10 +98,22 @@ class App:
         def fn(job):
             def progress(line):
                 project.say('agent', line, 'progress')
+            message = text
+            if first:
+                progress('Measuring the reference')
+                measured = engines.analyze(project, self.blender)
+                if measured:
+                    message = text.replace('\n\nUser note:', '\n\nMeasurements of the picture (forge analyze; '
+                                           'x right, y down, in pixels; analysis.png numbers the bands):\n'
+                                           + measured + '\n\nUser note:', 1) if '\n\nUser note:' in text else (
+                        text + '\n\nMeasurements of the picture (forge analyze; x right, y down, in pixels; '
+                        'analysis.png numbers the bands):\n' + measured)
+                if job.cancelled:
+                    raise engines.Cancelled()
             if engine == 'api':
-                answer = engines.run_api(project, text, self.settings, progress, job, self.blender)
+                answer = engines.run_api(project, message, self.settings, progress, job, self.blender)
             else:
-                answer = engines.run_claude_code(project, text, self.settings, progress, job)
+                answer = engines.run_claude_code(project, message, self.settings, progress, job)
             if project.read_recipe() is None:
                 raise engines.EngineError('The agent finished without writing a recipe.')
             # Build once more ourselves: the viewer and stats always match recipe.py.
@@ -124,7 +147,7 @@ class App:
 
     def state(self):
         return {'version': __version__, 'workspace': self.store.root, 'projects': self.store.list(),
-                'settings': self.settings.public(), 'engines': self.engines_info()}
+                'settings': self.settings.public(), 'engines': self.engines_info(), 'hdris': self.hdris()}
 
 
 def _decode(data_url):
@@ -200,6 +223,8 @@ def make_handler(app, port):
                 return self.send_file(path)
             if parts == ['api', 'state']:
                 return self.send_json(app.state())
+            if len(parts) == 3 and parts[:2] == ['api', 'hdri'] and parts[2].endswith('.exr') and parts[2][:-4] in app.hdris():
+                return self.send_file(os.path.join(app.hdri_dir(), parts[2]), 'image/x-exr')
             if len(parts) >= 3 and parts[:2] == ['api', 'projects']:
                 project = app.store.get(parts[2])
                 if not project:

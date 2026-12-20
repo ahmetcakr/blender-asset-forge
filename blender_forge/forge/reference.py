@@ -1,0 +1,331 @@
+"""The reference picture: one mapping from its pixels to the model, shared by Part.project(),
+trace() and the front overlay check.
+
+META['reference'] = {'image': 'reference.png', 'px': ((x0, y0), (x1, y1)), 'to': ((u0, z0), (u1, z1))}
+says that picture pixel (x0, y0) (y down) lands on model point X=u0, Z=z0 (in m, as built) and
+(x1, y1) on (u1, z1). 'image' is optional: by default the reference.* next to the recipe.
+"""
+
+import glob
+import math
+import os
+
+import bpy
+import numpy as np
+
+EXTENSIONS = ('png', 'jpg', 'jpeg', 'webp')
+
+BASE = None   # the recipe's folder, set by the runner
+SPEC = None   # META['reference'], set by the runner
+_cache = {}
+
+
+def configure(base, spec):
+    """Called by the runner before build(): the recipe folder and META['reference'] (or None)."""
+    global BASE, SPEC
+    BASE = base
+    SPEC = None
+    if spec:
+        if not isinstance(spec, dict):
+            raise ValueError("META['reference'] must be a dict like {'px': ((x0, y0), (x1, y1)), 'to': ((u0, z0), (u1, z1))}")
+        unknown = set(spec) - {'image', 'px', 'to'}
+        if unknown:
+            raise ValueError(f"META['reference']: unknown key(s) {', '.join(sorted(unknown))}; use image, px, to")
+        SPEC = dict(spec)
+        if 'px' in SPEC or 'to' in SPEC:
+            mapping(SPEC.get('px'), SPEC.get('to'), 'META reference')   # check it early
+    _cache.clear()
+
+
+def path(image=None, who='project'):
+    """Absolute path of a picture: relative to the recipe, else META's image, else reference.*"""
+    base = BASE or os.getcwd()
+    if image is None and SPEC:
+        image = SPEC.get('image')
+    if image is None:
+        found = sorted(f for ext in EXTENSIONS for f in glob.glob(os.path.join(base, f'reference.{ext}')))
+        if not found:
+            raise ValueError(f'{who}: no image given and no reference.png/.jpg next to the recipe in {base}')
+        return found[0]
+    p = image if os.path.isabs(image) else os.path.join(base, image)
+    if not os.path.isfile(p):
+        raise ValueError(f'{who}: image not found: {p}')
+    return p
+
+
+def mapping(px=None, to=None, who='project'):
+    """((x0, y0, x1, y1), (u0, z0, u1, z1)) from the arguments or META['reference']."""
+    if px is None and SPEC:
+        px = SPEC.get('px')
+    if to is None and SPEC:
+        to = SPEC.get('to')
+    if px is None or to is None:
+        raise ValueError(f"{who}: give px= and to=, or set META['reference'] = {{'px': ..., 'to': ...}}")
+    try:
+        (x0, y0), (x1, y1) = px
+        (u0, z0), (u1, z1) = to
+    except (TypeError, ValueError):
+        raise ValueError(f'{who}: px must be ((x0, y0), (x1, y1)) pixels and to ((u0, z0), (u1, z1)) model points')
+    if x1 == x0 or y1 == y0 or u1 == u0 or z1 == z0:
+        raise ValueError(f'{who}: px and to must be two different corners (no zero width or height)')
+    return (float(x0), float(y0), float(x1), float(y1)), (float(u0), float(z0), float(u1), float(z1))
+
+
+def pixels(file):
+    """The picture as a float array [row, column, RGBA], row 0 at the top, sRGB values 0..1."""
+    if file in _cache:
+        return _cache[file]
+    img = bpy.data.images.load(file, check_existing=False)
+    try:
+        w, h = img.size
+        if not w or not h:
+            raise ValueError(f'cannot read picture {file}')
+        a = np.empty(w * h * 4, dtype=np.float32)
+        img.pixels.foreach_get(a)
+    finally:
+        bpy.data.images.remove(img)
+    a = a.reshape(h, w, 4)[::-1].copy()
+    _cache[file] = a
+    return a
+
+
+def to_model(x, y, m):
+    (x0, y0, x1, y1), (u0, z0, u1, z1) = m
+    return u0 + (x - x0) * (u1 - u0) / (x1 - x0), z0 + (y - y0) * (z1 - z0) / (y1 - y0)
+
+
+def to_pixel(u, z, m):
+    (x0, y0, x1, y1), (u0, z0, u1, z1) = m
+    return x0 + (u - u0) * (x1 - x0) / (u1 - u0), y0 + (z - z0) * (y1 - y0) / (z1 - z0)
+
+
+# ---------------------------------------------------------------- masks
+
+def _hex(c):
+    if isinstance(c, str):
+        s = c.lstrip('#')
+        if len(s) == 3:
+            s = ''.join(ch * 2 for ch in s)
+        if len(s) != 6:
+            raise ValueError(f'trace: color must be "#rrggbb", not {c!r}')
+        return np.array([int(s[i:i + 2], 16) / 255 for i in (0, 2, 4)], dtype=np.float32)
+    v = np.array(c[:3], dtype=np.float32)
+    return v / 255 if v.max() > 1 else v
+
+
+def background(a):
+    """Has the picture a see-through background? Else the color of its border."""
+    if (a[..., 3] < 0.5).mean() > 0.02:
+        return None
+    border = np.concatenate([a[0, :, :3], a[-1, :, :3], a[:, 0, :3], a[:, -1, :3]])
+    return np.median(border, axis=0)
+
+
+def object_field(a, tolerance=0.12):
+    """> 0 where the picture shows the object, < 0 on its background (alpha or a flat border color)."""
+    bg = background(a)
+    if bg is None:
+        return a[..., 3] - 0.5
+    return np.linalg.norm(a[..., :3] - bg, axis=-1) / math.sqrt(3) - tolerance
+
+
+def _field(a, mode, threshold, color, tolerance):
+    rgb, alpha = a[..., :3], a[..., 3]
+    lum = rgb @ np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
+    seen = alpha - 0.5
+    if mode == 'alpha':
+        return alpha - (0.5 if threshold is None else threshold)
+    if mode == 'shape':
+        return object_field(a, 0.12 if tolerance is None else tolerance)
+    if mode == 'dark':
+        return np.minimum((0.35 if threshold is None else threshold) - lum, seen)
+    if mode == 'light':
+        return np.minimum(lum - (0.65 if threshold is None else threshold), seen)
+    if mode == 'color':
+        if color is None:
+            raise ValueError("trace: mode 'color' needs color='#rrggbb'")
+        d = np.linalg.norm(rgb - _hex(color), axis=-1) / math.sqrt(3)
+        return np.minimum((0.15 if tolerance is None else tolerance) - d, seen)
+    raise ValueError(f"trace: mode must be 'shape', 'alpha', 'dark', 'light' or 'color', not {mode!r}")
+
+
+def _blur(f, r):
+    r = int(round(r))
+    if r <= 0:
+        return f
+    k = 2 * r + 1
+    for axis in (0, 1):
+        pad = [(0, 0), (0, 0)]
+        pad[axis] = (r, r)
+        c = np.cumsum(np.pad(f, pad, mode='edge'), axis=axis, dtype=np.float64)
+        c = np.insert(c, 0, 0, axis=axis)
+        f = ((np.take(c, range(k, c.shape[axis]), axis=axis) -
+              np.take(c, range(0, c.shape[axis] - k), axis=axis)) / k).astype(np.float32)
+    return f
+
+
+# ---------------------------------------------------------------- contours
+
+def _contours(f):
+    """Marching squares on field f (inside where f >= 0). f is padded with outside, so every loop
+    closes. Returns loops of (x, y) points in f's pixel grid, all wound the same way relative to
+    the inside: outer outlines one way, holes the other."""
+    h, w = f.shape
+    ins = f >= 0
+    code = (ins[:-1, :-1].astype(np.uint8) | ins[:-1, 1:] << 1 | ins[1:, 1:] << 2 | ins[1:, :-1] << 3)
+    ys, xs = np.nonzero((code != 0) & (code != 15))
+    nxt = {}
+
+    def point(key):
+        kind, x, y = key
+        if kind == 'h':   # between (x, y) and (x + 1, y)
+            a, b = float(f[y, x]), float(f[y, x + 1])
+            return x + a / (a - b), float(y)
+        a, b = float(f[y, x]), float(f[y + 1, x])
+        return float(x), y + a / (a - b)
+
+    for y, x in zip(ys.tolist(), xs.tolist()):
+        corners = (f[y, x], f[y, x + 1], f[y + 1, x + 1], f[y + 1, x])   # clockwise on screen
+        edges = (('h', x, y), ('v', x + 1, y), ('h', x, y + 1), ('v', x, y))
+        cross = []   # (edge, entering the inside?) going clockwise
+        for i in range(4):
+            a, b = corners[i] >= 0, corners[(i + 1) % 4] >= 0
+            if a != b:
+                cross.append((edges[i], b))
+        if len(cross) == 2:
+            pairs = [(cross[0], cross[1])] if cross[0][1] else [(cross[1], cross[0])]
+        else:   # saddle: the cell center decides whether the two insides touch
+            if not cross[0][1]:
+                cross = cross[1:] + cross[:1]   # start at an entering crossing
+            center = sum(corners) / 4 >= 0
+            if center:
+                pairs = [(cross[2], cross[1]), (cross[0], cross[3])]
+            else:
+                pairs = [(cross[0], cross[1]), (cross[2], cross[3])]
+        for (e_in, _), (e_out, _) in pairs:
+            nxt[e_out] = e_in   # from the leaving crossing to the entering one
+    loops = []
+    while nxt:
+        start, cur = next(iter(nxt.items()))
+        del nxt[start]
+        loop = [start]
+        while cur != start:
+            loop.append(cur)
+            cur = nxt.pop(cur, None)
+            if cur is None:
+                break
+        if cur == start and len(loop) >= 3:
+            loops.append([point(k) for k in loop])
+    return loops
+
+
+def _area(pts):
+    return 0.5 * sum(pts[i][0] * pts[(i + 1) % len(pts)][1] - pts[(i + 1) % len(pts)][0] * pts[i][1]
+                     for i in range(len(pts)))
+
+
+def _dp(pts, eps):
+    """Douglas-Peucker on an open polyline."""
+    if len(pts) < 3:
+        return pts
+    keep = [False] * len(pts)
+    keep[0] = keep[-1] = True
+    stack = [(0, len(pts) - 1)]
+    while stack:
+        i, j = stack.pop()
+        (ax, ay), (bx, by) = pts[i], pts[j]
+        dx, dy = bx - ax, by - ay
+        n = math.hypot(dx, dy) or 1e-12
+        best, at = -1.0, -1
+        for k in range(i + 1, j):
+            d = abs((pts[k][0] - ax) * dy - (pts[k][1] - ay) * dx) / n
+            if d > best:
+                best, at = d, k
+        if best > eps:
+            keep[at] = True
+            stack += [(i, at), (at, j)]
+    return [p for p, k in zip(pts, keep) if k]
+
+
+def _simplify(loop, eps):
+    if eps <= 0 or len(loop) < 8:
+        return loop
+    far = max(range(len(loop)), key=lambda k: (loop[k][0] - loop[0][0]) ** 2 + (loop[k][1] - loop[0][1]) ** 2)
+    a = _dp(loop[:far + 1], eps)
+    b = _dp(loop[far:] + [loop[0]], eps)
+    out = a[:-1] + b[:-1]
+    return out if len(out) >= 3 else loop
+
+
+def _inside(pt, loop):
+    x, y = pt
+    hit = False
+    for i in range(len(loop)):
+        (ax, ay), (bx, by) = loop[i], loop[i - 1]
+        if (ay > y) != (by > y) and x < ax + (y - ay) * (bx - ax) / (by - ay):
+            hit = not hit
+    return hit
+
+
+def trace(mode='shape', region=None, pick=None, image=None, px=None, to=None, threshold=None,
+          color=None, tolerance=None, blur=0, simplify=1.0, min_area=30, holes=False):
+    """Outlines of shapes in the reference picture, in model coordinates (X, Z in m, as built),
+    ready for Mesh.extrude(outline, depth, plane='XZ') or Mesh.blade(outline): the extruded part
+    then lies exactly on the projected drawing.
+
+    mode: what counts as the shape. 'shape' = the object against its background (transparent or
+    a flat border color); 'alpha' = alpha >= threshold (0.5); 'dark' = darker than threshold
+    (0.35, luminance 0..1); 'light' = lighter than threshold (0.65); 'color' = within tolerance
+    (0.15) of color='#rrggbb'. Transparent pixels never count, except in 'alpha'.
+    region=((x0, y0), (x1, y1)): only look inside this pixel box (y down); default the whole
+    picture. pick=(x, y): keep only the outline around this pixel (the emblem you point at).
+    blur (px) merges speckles first; simplify (px) drops points closer than that to the line;
+    outlines smaller than min_area px^2 are dropped.
+    px/to/image: the same mapping as Part.project(); default META['reference'].
+    Returns a list of outlines [(x, z), ...] counter-clockwise, biggest first; with holes=True a
+    list of (outline, [hole, ...]) instead.
+    """
+    m = mapping(px, to, 'trace')
+    a = pixels(path(image, 'trace'))
+    H, W = a.shape[:2]
+    if region is None:
+        rx0, ry0, rx1, ry1 = 0, 0, W, H
+    else:
+        (rx0, ry0), (rx1, ry1) = region
+        rx0, rx1 = sorted((int(math.floor(rx0)), int(math.ceil(rx1))))
+        ry0, ry1 = sorted((int(math.floor(ry0)), int(math.ceil(ry1))))
+        rx0, ry0, rx1, ry1 = max(rx0, 0), max(ry0, 0), min(rx1, W), min(ry1, H)
+        if rx1 - rx0 < 2 or ry1 - ry0 < 2:
+            raise ValueError(f'trace: region {region} is outside the {W} x {H} picture')
+    f = _field(a, mode, threshold, color, tolerance)
+    f = _blur(f, blur)[ry0:ry1, rx0:rx1]
+    f = np.pad(f, 1, constant_values=-1.0)
+    loops = _contours(f)
+    # grid point (i, j) of the padded field is the center of pixel (rx0 + i - 1, ry0 + j - 1)
+    loops = [[(x + rx0 - 0.5, y + ry0 - 0.5) for x, y in lp] for lp in loops]
+    loops = [lp for lp in loops if abs(_area(lp)) >= min_area]
+    if not loops:
+        raise ValueError(f'trace: nothing found (mode {mode!r}); try another mode, threshold or region')
+    outer_sign = math.copysign(1, _area(max(loops, key=lambda lp: abs(_area(lp)))))
+    outers = [lp for lp in loops if _area(lp) * outer_sign > 0]
+    inner = [lp for lp in loops if _area(lp) * outer_sign < 0]
+    if pick is not None:
+        around = [lp for lp in outers if _inside(pick, lp)]
+        if not around:
+            raise ValueError(f'trace: no outline around pixel {tuple(pick)}; it is not on a {mode!r} shape')
+        outers = [min(around, key=lambda lp: abs(_area(lp)))]
+    outers.sort(key=lambda lp: -abs(_area(lp)))
+
+    def model(lp):
+        pts = [to_model(x, y, m) for x, y in _simplify(lp, simplify)]
+        if _area(pts) < 0:
+            pts.reverse()
+        return pts
+
+    if not holes:
+        return [model(lp) for lp in outers]
+    out = []
+    for lp in outers:
+        mine = [h for h in inner if _inside(h[0], lp) and abs(_area(h)) < abs(_area(lp))]
+        out.append((model(lp), [model(h)[::-1] for h in mine]))
+    return out

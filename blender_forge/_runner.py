@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import bpy  # noqa: E402
 
-from forge import measure, preview, scene  # noqa: E402
+from forge import analyze, measure, preview, reference, scene, texture  # noqa: E402
 
 
 class Params(dict):
@@ -79,6 +79,7 @@ def run_recipe(path, seed=None, params=None):
         p[key] = _cast(text, p[key])
     s = seed if seed is not None else meta.get('seed', 0)
     scene.reset()
+    reference.configure(os.path.dirname(os.path.abspath(path)), meta.get('reference'))
     result = mod.build(Context(name, s, p))
     objs = list(result) if isinstance(result, (list, tuple)) else [result]
     for o in objs:
@@ -98,11 +99,14 @@ def run_recipe(path, seed=None, params=None):
         else:
             shifts.append(scene.set_origin(o, meta.get('origin', 'base')))
     bpy.context.view_layer.update()
+    # only meshes with Part.wear() or Part.project(); pictures are found next to the recipe
+    texture.bake_all(objs, meta.get('texture'), os.path.dirname(os.path.abspath(path)))
     focus = meta.get('focus')
     if callable(focus):
         focus = focus(p)
     # focus points are in the recipe's coordinates; follow the model when it was moved
     meta['focus'] = preview.parse_focus(focus, shifts[0] if len(objs) == 1 else None) if focus else None
+    meta['_shift'] = shifts[0] if len(objs) == 1 else None
     return objs, meta, s
 
 
@@ -111,17 +115,25 @@ def cmd_build(a):
     objs, meta, seed = run_recipe(a['recipe'], a.get('seed'), a.get('params'))
     scene.export_glb(objs, a['out'])
     st = measure.stats(scene.with_children(objs))
+    size = a.get('size', 512)
+    matched = None
+    if len(objs) == 1 and reference.SPEC and 'px' in reference.SPEC:
+        matched = preview.match_reference(scene.with_children(objs), meta.get('_shift'), size)
+        st['match'] = matched[0]
     rules = dict(meta.get('budget') or {})
     rules.setdefault('floating', 0)   # made parts must hold together; imported files are not judged
     rules.setdefault('dark_metal', 0.05)
+    if matched:
+        rules.setdefault('match', 0.6)
     if 'origin' not in rules and meta.get('origin', 'base') == 'base' and len(objs) == 1:
         rules['origin'] = 'base'
     res = {'out': os.path.abspath(a['out']), 'bytes': os.path.getsize(a['out']), 'seed': seed,
            'stats': st, 'checks': measure.check(st, rules)}
     if a.get('preview'):
         preview.layout(objs)
-        res['preview'] = preview.render_sheet(scene.with_children(objs), a['preview'], a.get('size', 512), a.get('human', True),
-                                              meta.get('focus') if len(objs) == 1 else None, a.get('look', 'auto'))
+        res['preview'] = preview.render_sheet(scene.with_children(objs), a['preview'], size, a.get('human', True),
+                                              meta.get('focus') if len(objs) == 1 else None, a.get('look', 'auto'),
+                                              matched[1] if matched else None)
     res['seconds'] = round(time.time() - t0, 2)
     return res
 
@@ -136,9 +148,13 @@ def _load_any(path, seed=None, params=None):
 
 def cmd_preview(a):
     objs, meta = _load_any(a['input'], a.get('seed'), a.get('params'))
+    matched = None
+    if len(objs) == 1 and meta and reference.SPEC and 'px' in reference.SPEC:
+        matched = preview.match_reference(scene.with_children(objs), meta.get('_shift'), a.get('size', 512))
     preview.layout(objs)
     return {'preview': preview.render_sheet(scene.with_children(objs), a['out'], a.get('size', 512), a.get('human', True),
-                                            meta.get('focus') if len(objs) == 1 else None, a.get('look', 'auto'))}
+                                            meta.get('focus') if len(objs) == 1 else None, a.get('look', 'auto'),
+                                            matched[1] if matched else None)}
 
 
 def cmd_inspect(a):
@@ -166,12 +182,18 @@ def cmd_doctor(a):
             'gltf': hasattr(bpy.ops.export_scene, 'gltf')}
 
 
-COMMANDS = {'convert': cmd_convert, 'build': cmd_build, 'preview': cmd_preview, 'inspect': cmd_inspect, 'check': cmd_check,
+def cmd_analyze(a):
+    reference.configure(os.path.dirname(a['input']), None)
+    return analyze.analyze(a['input'], a.get('image'))
+
+
+COMMANDS = {'analyze': cmd_analyze, 'convert': cmd_convert, 'build': cmd_build, 'preview': cmd_preview, 'inspect': cmd_inspect, 'check': cmd_check,
             'doctor': cmd_doctor}
 
 
 def main():
     args = json.loads(sys.argv[sys.argv.index('--') + 1])
+    texture.DRAFT = bool(args.get('draft'))
     try:
         out = COMMANDS[args['cmd']](args)
     except Exception as e:  # report to the CLI, then fail the process

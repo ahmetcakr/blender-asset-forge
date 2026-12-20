@@ -88,10 +88,14 @@ code { font-family: ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace; 
 .seg button { border: 0; border-radius: 0; background: transparent; padding: 5px 12px; }
 .seg button.on { background: var(--raised); color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
 .views { position: relative; flex: 1; min-height: 0; }
-.view { position: absolute; inset: 0; display: grid; place-items: center; background: #1f2226; }
-.view img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.view { position: absolute; inset: 0; display: grid; place-items: center; background: #1f2226;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr); padding: 12px; }
+.view img { max-width: 100%; max-height: 100%; object-fit: contain; min-width: 0; min-height: 0; }
 .viewer { position: absolute; inset: 0; }
 .viewer canvas { display: block; width: 100%; height: 100%; }
+.viewer.checker { background: repeating-conic-gradient(#3a3e44 0 25%, #2c3035 0 50%) 0 0 / 20px 20px; }
+.light-panel .bg-seg { display: flex; }
+.light-panel .bg-seg button { flex: 1; padding: 4px 0; font-size: 12px; }
 .viewer-tools { position: absolute; left: 12px; bottom: 12px; display: flex; gap: 6px; }
 .viewer-tools button { background: rgba(27, 30, 34, .85); padding: 4px 10px; font-size: 12px; }
 .light-panel { position: absolute; left: 12px; bottom: 48px; width: 270px; padding: 10px 12px;
@@ -116,6 +120,9 @@ code { font-family: ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace; 
 .lamp-list .lamp button { padding: 0 5px; font-size: 13px; line-height: 18px; }
 .light-panel .presets { display: flex; gap: 4px; flex-wrap: wrap; }
 .light-panel .presets button { padding: 3px 8px; font-size: 11px; }
+.light-panel .presets .reset { margin-left: auto; }
+.light-panel select { width: 100%; min-width: 0; font-size: 12px; padding: 2px 4px; background: var(--raised);
+  color: var(--text); border: 1px solid var(--line); border-radius: 4px; }
 .toggle.on { border-color: var(--accent); }
 .placeholder { position: absolute; }
 .busy { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); display: flex; gap: 10px; align-items: center;
@@ -129,6 +136,11 @@ code { font-family: ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace; 
 .tabs { margin: 10px 12px 0; align-self: flex-start; }
 .tab { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 #tab-info { display: block; overflow: auto; }
+#tab-analysis { display: block; overflow: auto; }
+#tab-analysis .bands { display: block; max-width: 100%; max-height: 320px; margin: 0 auto 12px; border-radius: 6px;
+  border: 1px solid var(--line); }
+.analysis { white-space: pre-wrap; word-wrap: break-word; line-height: 1.5; font-size: 13px; }
+.analysis code { background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
 .chat { list-style: none; margin: 0; padding: 12px; flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
 .chat li { max-width: 92%; white-space: pre-wrap; word-wrap: break-word; line-height: 1.45; }
 .chat .user { align-self: flex-end; background: #2f2419; border: 1px solid #4a3420; padding: 7px 10px; border-radius: var(--radius); }

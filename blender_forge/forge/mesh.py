@@ -5,6 +5,7 @@ sRGB hex in recipes and are stored linear in a 'Col' corner attribute, so bmesh 
 (bevel, duplicate, ...) carry them along and glTF exports them as COLOR_0.
 """
 
+import json
 import math
 
 import bmesh
@@ -112,6 +113,7 @@ def material(kind='matte', glow=None, strength=3.0):
     attr.layer_name = 'Col'
     m.node_tree.links.new(attr.outputs['Color'], bsdf.inputs['Base Color'])
     m.metallic, m.roughness = metallic, roughness          # viewport and Workbench
+    m['forge_kind'] = kind
     if kind == 'glow':
         bsdf.inputs['Emission Color'].default_value = _color.linear(glow)
         bsdf.inputs['Emission Strength'].default_value = strength
@@ -262,6 +264,54 @@ class Part:
             f.material_index = i
         return self
 
+    def wear(self, scratches=0.0, brushed=0.0, rust=0.0, dirt=0.0, edges=0.0):
+        """Wear on the part's faces, each 0..1, baked into textures when the model is exported:
+        scratches (thin crossing lines), brushed (fine streaks along the model's long side, for
+        metal), rust (orange-brown patches that stop being metal), dirt (dark grime in cavities
+        and patches), edges (corners rubbed bright). The painted colors stay underneath."""
+        amounts = {'scratches': scratches, 'brushed': brushed, 'rust': rust, 'dirt': dirt, 'edges': edges}
+        for k, v in amounts.items():
+            if not 0.0 <= float(v) <= 1.0:
+                raise ValueError(f'wear {k} must be between 0 and 1, not {v!r}')
+        layers = self.mesh.bm.faces.layers.float
+        for k, v in amounts.items():          # make the layers first: a new layer invalidates face references
+            if v and layers.get('fx_' + k) is None:
+                layers.new('fx_' + k)
+        faces = self.faces
+        for k, v in amounts.items():
+            layer = layers.get('fx_' + k)
+            if layer is not None:
+                for f in faces:
+                    f[layer] = float(v)
+        return self
+
+    def project(self, px=None, to=None, image=None, sides='front', facing=0.3, relief=0.0):
+        """Project a picture onto the part's faces that look toward the front (-Y), like a slide
+        projector, and bake it into the color texture: emblems, engravings, filigree, faces, text, a
+        painted pattern. px=((x0, y0), (x1, y1)) are two pixels of the picture (y down) and
+        to=((u0, z0), (u1, z1)) the model points (X, Z in m, as built) they land on; both default to
+        META['reference']. image: a file path, relative to the recipe; default META's image, else
+        the reference.* next to it. sides='both' also projects
+        onto faces looking back (+Y), seen mirrored. Faces turned away by more than `facing` (0..1)
+        fade to their painted color. relief > 0 (about 0.5..2) also bakes the picture's dark lines
+        as engraved, so they catch the light. Wear on the same faces lies on top."""
+        from . import reference
+        (x0, y0, x1, y1), (u0, z0, u1, z1) = reference.mapping(px, to, 'project')
+        if image is None and reference.SPEC:
+            image = reference.SPEC.get('image')
+        if sides not in ('front', 'both'):
+            raise ValueError("project: sides must be 'front' or 'both'")
+        spec = {'image': image, 'px': [x0, y0, x1, y1], 'to': [u0, z0, u1, z1], 'sides': sides,
+                'facing': float(facing), 'relief': float(relief)}
+        if spec not in self.mesh._projections:
+            self.mesh._projections.append(spec)
+        index = self.mesh._projections.index(spec) + 1
+        layers = self.mesh.bm.faces.layers.int
+        layer = layers.get('fx_proj') or layers.new('fx_proj')   # before taking faces: it invalidates them
+        for f in self.faces:
+            f[layer] = index
+        return self
+
     def paint_where(self, color, test, per='corner'):
         """Paint where test(Vector) -> bool: collars, cuffs, belts, soles, hair lines.
 
@@ -304,6 +354,7 @@ class Mesh:
         self.bm = bmesh.new()
         self.layer = self.bm.loops.layers.float_color.new('Col')
         self._materials = [('matte', None, 3.0)]   # slot 0: every face starts matte
+        self._projections = []                    # Part.project() pictures, baked after the build
 
     def _material_slot(self, kind, glow, strength):
         key = (kind, glow if kind == 'glow' else None, float(strength) if kind == 'glow' else 3.0)
@@ -784,6 +835,12 @@ class Mesh:
         else:
             me.shade_smooth()
             me.set_sharp_from_angle(angle=math.radians(smooth_angle))
+        if self._projections:
+            # the picture is placed in the coordinates the recipe used; keep them, as the origin moves later
+            pos = me.attributes.new('fx_pos', 'FLOAT_VECTOR', 'POINT')
+            pos.data.foreach_set('vector', [c for v in me.vertices for c in v.co])
         obj = bpy.data.objects.new(self.name, me)
+        if self._projections:
+            obj['forge_projections'] = json.dumps(self._projections)
         bpy.context.scene.collection.objects.link(obj)
         return obj

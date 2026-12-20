@@ -94,6 +94,8 @@ class ApiEngineTest(unittest.TestCase):
         with open(CONE, encoding='utf-8') as fh:
             code = fh.read()
         client = FakeClient([
+            message('tool_use', Block(type='tool_use', id='a1', name='save_analysis',
+                                      input={'markdown': '# Traffic cone\n## 1. Overall form'})),
             message('tool_use', Block(type='text', text='A traffic cone, about 0.7 m.'),
                     Block(type='tool_use', id='t1', name='build_recipe', input={'code': code})),
             message('end_turn', Block(type='text', text='Made a 0.70 m cone.')),
@@ -108,17 +110,38 @@ class ApiEngineTest(unittest.TestCase):
         first = client.requests[0]
         self.assertEqual(first['model'], 'claude-opus-5-5')
         self.assertEqual(first['fallbacks'], 'default')
-        self.assertEqual(first['tools'][0]['name'], 'build_recipe')
+        self.assertEqual([t['name'] for t in first['tools']], ['save_analysis', 'build_recipe'])
         self.assertEqual(first['messages'][0]['content'][0]['type'], 'image')
-        # Second request: the tool result carries the report and the preview image.
-        result = client.requests[1]['messages'][-1]['content'][0]
+        # The analysis is stored and shown in the app.
+        self.assertEqual(project.read_analysis(), '# Traffic cone\n## 1. Overall form')
+        self.assertIn('Wrote the analysis', progress)
+        # Third request: the tool result carries the report and the preview image.
+        result = client.requests[2]['messages'][-1]['content'][0]
         self.assertEqual(result['tool_use_id'], 't1')
         kinds = [c['type'] for c in result['content']]
         self.assertEqual(kinds, ['text', 'image'])
         self.assertIn('check tris: ok', result['content'][0]['text'])
         # History is kept for the next chat turn.
         with open(project.path('api_messages.json'), encoding='utf-8') as fh:
-            self.assertEqual(len(json.load(fh)), 4)
+            self.assertEqual(len(json.load(fh)), 6)
+
+    def test_analyze_measures_the_reference(self):
+        from blender_forge.ui import engines
+        project = self.store.create('bar', 'image')
+        # 8 x 16 px: a light bar on a transparent background
+        import struct
+        import zlib
+        raw = b''.join(bytes([0]) + b''.join(bytes((200, 200, 200, 255)) if 1 <= x < 7 and 1 <= y < 15
+                                             else bytes((0, 0, 0, 0)) for x in range(8)) for y in range(16))
+        chunk = lambda k, d: struct.pack('>I', len(d)) + k + d + struct.pack('>I', zlib.crc32(k + d))  # noqa: E731
+        with open(project.path('reference.png'), 'wb') as fh:
+            fh.write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 8, 16, 8, 6, 0, 0, 0))
+                     + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b''))
+        text = engines.analyze(project)
+        self.assertIn('object box [1, 1, 7, 15]', text)
+        self.assertTrue(os.path.isfile(project.path('analysis.png')))
+        self.assertTrue(os.path.isfile(project.path('analysis.json')))
+        self.assertTrue(project.detail()['has_bands'])
 
     def test_bad_recipe_returns_an_error_result(self):
         from blender_forge.ui import engines

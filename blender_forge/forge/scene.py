@@ -117,13 +117,24 @@ def export_glb(objects, path):
     for o in bpy.context.scene.objects:
         o.select_set(o in keep)
     animated = any(o.type == 'ARMATURE' or (o.animation_data and o.animation_data.action) for o in keep)
-    bpy.ops.export_scene.gltf(
-        filepath=os.path.abspath(path),
-        export_format='GLB',
-        use_selection=True,
-        export_apply=True,
-        export_yup=True,
-        export_vertex_color='ACTIVE',
-        export_animations=animated,
-        export_extras=False,
-    )
+    # import_file() parks rigs in the rest pose for measuring; the exporter samples clips through the pose,
+    # so in REST every clip would come out frozen. Pose them for the export only.
+    rigs = [o for o in keep if o.type == 'ARMATURE' and o.data.pose_position == 'REST']
+    for o in rigs:
+        o.data.pose_position = 'POSE'
+    try:
+        bpy.ops.export_scene.gltf(
+            filepath=os.path.abspath(path),
+            export_format='GLB',
+            use_selection=True,
+            export_apply=True,
+            export_yup=True,
+            export_vertex_color='MATERIAL',   # the vertex colors, unless baked textures replaced them
+            export_all_vertex_colors=False,
+            export_animations=animated,
+            export_extras=False,
+        )
+    finally:
+        for o in rigs:
+            o.data.pose_position = 'REST'
+        bpy.context.view_layer.update()

@@ -159,6 +159,8 @@ DARK_METAL = 0.15   # linear luminance; about sRGB #6c6c6c
 def _is_metal(m):
     if m is None:
         return False
+    if 'forge_kind' in m:        # forge's own materials say what they are (baked wear links Metallic to an image)
+        return m['forge_kind'] in ('metal', 'polished')
     if m.use_nodes and m.node_tree:
         for n in m.node_tree.nodes:
             if n.type == 'BSDF_PRINCIPLED':
@@ -264,7 +266,8 @@ def check(st, rules):
     Rules: tris, verts, bones, materials (max numbers); size: {x|y|z: [min, max]}; weights (max
     bone weights per vertex, default 4, the glTF limit); origin: 'base' (bottom center at 0);
     floating (max groups of parts hanging in the air; builds default to 0, None turns it off);
-    dark_metal (max share of metal surface painted too dark to reflect; builds default to 0.05).
+    dark_metal (max share of metal surface painted too dark to reflect; builds default to 0.05);
+    match (min overlap of the front silhouette with META['reference']; default 0.6 when it is set).
     """
     rules = dict(rules or {})
     rules.setdefault('weights', 4)
@@ -306,4 +309,15 @@ def check(st, rules):
         lo, hi = st['bounds']['min'], st['bounds']['max']
         off = max(abs((lo[0] + hi[0]) / 2), abs((lo[1] + hi[1]) / 2), abs(lo[2]))
         add('origin', off <= 0.01, _r(off), 'bottom center within 0.01 m of 0')
+    mt = st.get('match')
+    if rules.get('match') is not None and mt:
+        r = {'rule': 'match', 'ok': mt['iou'] >= rules['match'], 'value': mt['iou'],
+             'limit': f'>= {rules["match"]} overlap of the front view with the reference picture'}
+        if not r['ok']:
+            off = mt.get('offset_px', [0, 0])
+            r['detail'] = (f'{mt["model_in_ref"]:.0%} of the model lies on the picture\'s object and '
+                           f'{mt["ref_in_model"]:.0%} of the object is covered; centers differ by '
+                           f'({off[0]}, {off[1]}) px. In the preview\'s last column red is model only, '
+                           'blue is picture only: move or reshape those parts, or fix px/to')
+        res.append(r)
     return res

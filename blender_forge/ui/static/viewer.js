@@ -5,31 +5,49 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EXRLoader } from 'three/addons/loaders/EXRLoader.js';
 
 // Light settings; the panel and the handles in the view edit these. Angles in degrees.
+// The defaults match the PBR preview sheet (forge/preview.py): same HDRI at 0.8, same sun, AgX, no extra light.
 export const LIGHT_DEFAULTS = {
-  sunAzimuth: 35,      // around the model, 0 = from the front (+Z), 90 = from the right
-  sunElevation: 50,    // -90 (from below) .. 90 (from straight above)
-  sun: 2.0,
+  sunAzimuth: 310,     // around the model, 0 = from the front (+Z), 90 = from the right
+  sunElevation: 36,    // -90 (from below) .. 90 (from straight above)
+  sun: 1.6,
   sunColor: '#ffffff',
-  ambient: 0.8,        // sky/ground fill
+  ambient: 0,          // sky/ground fill
   ambientColor: '#ffffff',
-  reflections: 1.0,    // environment: what metal and gloss reflect
+  env: 'interior',     // one of Blender's world HDRIs, or 'room' (a plain built-in room)
+  reflections: 0.8,    // environment light: soft light from all around, also what metal and gloss reflect
+  envRotation: 0,      // turns that room around the model, degrees
+  envColor: '#ffffff', // tints the room
+  envGlare: 1.0,       // the room's bright ceiling panels: 0 = no hot spots on metal, only the soft room
   rim: 0.0,            // back light that outlines the silhouette
   rimColor: '#dfe8ff',
   fill: 0.0,           // soft light from the camera's side
+  fillColor: '#fff4e8',
   shadows: true,
+  rays: true,          // draw the main light's parallel rays with its handle
   // Extra lamps: { color, intensity, pos: [x, y, z] } with pos in model radii from its center.
   lamps: [],
 };
 
 const MAX_LAMPS = 8;
 
+// View settings, not lighting: what is behind the model and how the model is drawn.
+export const VIEW_DEFAULTS = {
+  background: 'dark',  // dark | light | transparent (a checkerboard shows through)
+  edges: false,        // dark lines on hard edges
+  opacity: 1,          // model opacity, 0.1 .. 1
+};
+const BACKGROUNDS = { dark: 0x1f2226, light: 0xe6e8eb };
+const EDGE_ANGLE = 30;   // degrees between faces that makes an edge
+
 export class Viewer {
   constructor(el) {
     this.el = el;
-    this.renderer = new THREE.WebGLRenderer({ antialias: true });
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    this.renderer.toneMapping = THREE.AgXToneMapping;   // as the preview sheet: bright light keeps its hue
     el.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
@@ -39,9 +57,10 @@ export class Viewer {
     this.controls.enableDamping = true;
 
     // Reflections: a neutral room, so metal has something to mirror (without it, metal is black).
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    pmrem.dispose();
+    this.pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.envKey = '';
+    this.hdris = {};               // name -> Promise of the loaded texture
+    this.onEnvError = null;
 
     this.hemi = new THREE.HemisphereLight(0xffffff, 0x3a3f45, 1);
     this.scene.add(this.hemi);
@@ -73,24 +92,36 @@ export class Viewer {
     this.scene.add(this.handles);
     this.sunHandle = makeHandle(0xffd54a, true);
     this.sunHandle.userData.kind = 'sun';
-    this.sunLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]),
-      new THREE.LineDashedMaterial({ color: 0xffd54a, dashSize: 0.05, gapSize: 0.04, transparent: true, opacity: 0.7 }));
+    // The sun is far away (parallel light, parallel shadows), so its handle carries a bundle of parallel
+    // rays across the model: it shows a direction, not a lamp at that spot. Lamps are the lights at a spot.
+    this.sunLine = new THREE.LineSegments(new THREE.BufferGeometry(),
+      new THREE.LineDashedMaterial({ color: 0xffd54a, dashSize: 0.05, gapSize: 0.04, transparent: true, opacity: 0.55,
+        toneMapped: false, depthTest: false }));
+    this.sunLine.renderOrder = 9;
+    this.sunLine.raycast = () => {};
     this.handles.add(this.sunHandle, this.sunLine);
     this.setupDrag();
 
-    const grid = new THREE.GridHelper(40, 40, 0x50565e, 0x33383e);
-    this.scene.add(grid);
+    this.grids = {
+      dark: new THREE.GridHelper(40, 40, 0x50565e, 0x33383e),
+      light: new THREE.GridHelper(40, 40, 0xa3a9b1, 0xc9cdd2),
+    };
+    for (const g of Object.values(this.grids)) g.material.toneMapped = false;
+    this.scene.add(this.grids.dark, this.grids.light);
+    this.view = { ...VIEW_DEFAULTS };
     this.figure = makeFigure();
     this.scene.add(this.figure);
 
     this.model = null;
     this.mixer = null;
+    this.clips = [];
     this.wire = false;
     this.loader = new GLTFLoader();
     this.clock = new THREE.Clock();
     this.home = { pos: new THREE.Vector3(2, 1.6, 3), target: new THREE.Vector3(0, 0.6, 0) };
     this.resetView();
     this.setLight({});
+    this.setView({});
 
     new ResizeObserver(() => this.resize()).observe(el);
     this.resize();
@@ -120,6 +151,9 @@ export class Viewer {
     this.hemi.intensity = L.ambient;
     this.hemi.color.set(L.ambientColor);
     this.scene.environmentIntensity = L.reflections;
+    this.buildEnvironment(L.env, L.envColor, L.envGlare);
+    this.scene.environmentRotation.set(0, THREE.MathUtils.degToRad(L.envRotation), 0);
+    this.scene.backgroundRotation.set(0, 0, 0);
     this.sun.castShadow = L.shadows;
     this.ground.visible = L.shadows;
     const cam = this.sun.shadow.camera;   // fit the shadow box around the model
@@ -158,6 +192,9 @@ export class Viewer {
     }
     while (this.lampLights.length < lamps.length) {
       const light = new THREE.PointLight(0xffffff, 1, 0, 2);
+      light.shadow.mapSize.set(1024, 1024);    // a lamp casts shadows that spread out from it
+      light.shadow.bias = -0.002;
+      light.shadow.normalBias = 0.01;
       const handle = makeHandle(0xffffff, false);
       this.scene.add(light);
       this.handles.add(handle);
@@ -169,6 +206,9 @@ export class Viewer {
       light.color.set(l.color);
       light.intensity = l.intensity * d0 * d0;
       light.position.copy(this.lampPos(l));
+      light.castShadow = this.light.shadows;
+      light.shadow.camera.near = Math.max(this.radius, 0.15) * 0.02;
+      light.shadow.camera.far = Math.max(this.radius, 0.15) * 30;
       handle.userData = { kind: 'lamp', index: i };
       handle.material.color.set(l.color);
     });
@@ -188,7 +228,18 @@ export class Viewer {
     this.sunHandle.position.copy(p);
     this.sunHandle.scale.setScalar(size * 1.3);
     this.sunHandle.material.color.set(L.sunColor);
-    this.sunLine.geometry.setFromPoints([p, this.focus]);
+    const dir = sunDir(L.sunAzimuth, L.sunElevation);
+    const side = new THREE.Vector3(0, 1, 0).cross(dir);
+    if (side.lengthSq() < 1e-6) side.set(1, 0, 0);
+    side.normalize();
+    const up = dir.clone().cross(side).normalize();
+    const r = Math.max(this.radius, 0.15), d = this.handleDistance(), pts = [];
+    for (const [a, b] of [[0, 0], [-1, -1], [1, -1], [-1, 1], [1, 1], [0, -1.4], [0, 1.4], [-1.4, 0], [1.4, 0]]) {
+      const o = this.focus.clone().addScaledVector(side, a * r * 0.45).addScaledVector(up, b * r * 0.45);
+      pts.push(o.clone().addScaledVector(dir, d), o.clone().addScaledVector(dir, -d * 0.9));
+    }
+    this.sunLine.geometry.setFromPoints(pts);
+    this.sunLine.visible = L.rays;
     this.sunLine.computeLineDistances();
     this.sunLine.material.dashSize = size * 0.8;
     this.sunLine.material.gapSize = size * 0.6;
@@ -272,9 +323,11 @@ export class Viewer {
   frame() {
     const dt = this.clock.getDelta();
     if (this.mixer) this.mixer.update(dt);
+    if (this.mixer && this.view.edges && this.model) this.followEdges();
     this.controls.update();
     if (this.light.fill > 0) {   // the fill follows the camera, a little to its left and above
       this.fill.intensity = this.light.fill;
+      this.fill.color.set(this.light.fillColor);
       const off = new THREE.Vector3(-0.6, 0.5, 0).applyQuaternion(this.camera.quaternion);
       this.fill.position.copy(this.camera.position).add(off.multiplyScalar(this.radius * 2));
       this.fill.target.position.copy(this.controls.target);
@@ -300,8 +353,17 @@ export class Viewer {
         this.clear();
         this.model = gltf.scene;
         this.scene.add(this.model);
+        this.clips = gltf.animations || [];
+        this.mixer = this.clips.length ? new THREE.AnimationMixer(this.model) : null;
+        this.action = null;
         this.model.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
         this.setWire(this.wire);
+        this.model.traverse((o) => {
+          if (!o.isMesh) return;
+          const mats = Array.isArray(o.material) ? o.material : [o.material];
+          for (const m of mats) m.userData.base = { opacity: m.opacity, transparent: m.transparent, depthWrite: m.depthWrite };
+        });
+        this.setView({});
         const box = new THREE.Box3().setFromObject(this.model);
         const size = box.getSize(new THREE.Vector3());
         // Figure stands to the left of the model, like in the preview sheet.
@@ -317,7 +379,7 @@ export class Viewer {
         this.camera.near = Math.max(0.001, dist / 1000);
         this.camera.updateProjectionMatrix();
         this.resetView();
-        resolve({ size, tris: countTris(this.model) });
+        resolve({ size, tris: countTris(this.model), clips: this.clips.map((c) => c.name) });
       }, undefined, reject);
     });
   }
@@ -326,6 +388,178 @@ export class Viewer {
     this.camera.position.copy(this.home.pos);
     this.controls.target.copy(this.home.target);
     this.controls.update();
+  }
+
+  // What metal reflects and what lights from all around: an HDRI (or the built-in room), tinted, with its
+  // brightest spots tamed by glare < 1. Rebuilt only when these change; HDRIs load once.
+  buildEnvironment(name, color, glare) {
+    const key = `${name}|${color}|${glare}`;
+    if (key === this.envKey) return;
+    this.envKey = key;
+    const tint = new THREE.Color(color);
+    const use = (scene, after) => {
+      if (this.envKey !== key) return after && after();   // changed again while loading
+      const old = this.scene.environment;
+      this.scene.environment = this.pmrem.fromScene(scene, 0.0, 0.1, 100).texture;
+      if (old) old.dispose();
+      if (after) after();
+    };
+    if (name === 'room') {
+      const room = new RoomEnvironment();
+      room.traverse((o) => {
+        if (o.isLight) o.color.copy(tint);
+        if (!o.material) return;
+        const m = o.material;
+        if (m.emissiveIntensity > 1) {        // a ceiling panel
+          m.emissive.copy(tint);
+          m.emissiveIntensity *= glare;
+        } else m.color.multiply(tint);
+      });
+      // the room sits at the origin in its own scene; blur a little like before
+      const env = this.pmrem.fromScene(room, 0.04);
+      const old = this.scene.environment;
+      this.scene.environment = env.texture;
+      if (old) old.dispose();
+      room.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
+      return;
+    }
+    if (!this.hdris[name]) {
+      this.hdris[name] = new EXRLoader().loadAsync(`/api/hdri/${name}.exr`);
+      this.hdris[name].catch(() => { delete this.hdris[name]; });
+    }
+    this.hdris[name].then((tex) => {
+      const sky = new THREE.Mesh(new THREE.SphereGeometry(10, 64, 32), new THREE.ShaderMaterial({
+        side: THREE.BackSide, depthWrite: false,
+        uniforms: { map: { value: tex }, tint: { value: tint }, glare: { value: glare } },
+        vertexShader: `varying vec3 vDir;
+          void main() { vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+        // Blender's equirect mapping (u = -atan2(y, x) / 2pi + 0.5) in glTF axes (Blender x, y, z = x, -z, y)
+        // comes out as atan(z, x), so the HDRI faces where it does in the preview; glare < 1 pulls the brightest spots (lamps, the sun) down toward white paper.
+        fragmentShader: `uniform sampler2D map; uniform vec3 tint; uniform float glare; varying vec3 vDir;
+          void main() {
+            vec3 d = normalize(vDir);
+            vec2 uv = vec2(atan(d.z, d.x) * 0.15915494 + 0.5, asin(clamp(d.y, -1.0, 1.0)) * 0.31830989 + 0.5);
+            vec3 c = texture2D(map, uv).rgb;
+            float peak = max(max(c.r, c.g), c.b);
+            vec3 tame = peak > 1.0 ? c / peak * (1.0 + log(peak) * 0.25) : c;
+            gl_FragColor = vec4(mix(tame, c, glare) * tint, 1.0);
+          }`,
+      }));
+      const scene = new THREE.Scene();
+      scene.add(sky);
+      use(scene, () => { sky.geometry.dispose(); sky.material.dispose(); });
+    }, () => {
+      // no HDRI to be had (Blender's datafiles not found): fall back to the built-in room
+      if (this.light.env === name) {
+        this.setLight({ env: 'room' });
+        if (this.onLightChange) this.onLightChange(this.light);
+      }
+      if (this.onEnvError) this.onEnvError(name);
+    });
+  }
+
+  // Change any of VIEW_DEFAULTS' keys; the rest stay.
+  setView(changes) {
+    const V = Object.assign(this.view, changes);
+    if (!(V.background in BACKGROUNDS) && V.background !== 'transparent') V.background = 'dark';
+    V.opacity = THREE.MathUtils.clamp(Number(V.opacity) || 1, 0.1, 1);
+    const light = V.background === 'light';
+    this.scene.background = V.background === 'transparent' ? null : new THREE.Color(BACKGROUNDS[V.background]);
+    this.renderer.setClearColor(0x000000, 0);
+    this.grids.dark.visible = !light;
+    this.grids.light.visible = light;
+    this.el.classList.toggle('checker', V.background === 'transparent');
+    if (this.model) {
+      this.model.traverse((o) => {
+        if (!o.isMesh || o.userData.isEdges) return;
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        for (const m of mats) {
+          const b = m.userData.base || { opacity: 1, transparent: false, depthWrite: true };
+          const see = V.opacity < 1;
+          if (m.transparent !== (see || b.transparent)) m.needsUpdate = true;
+          m.transparent = see || b.transparent;
+          m.opacity = b.opacity * V.opacity;
+          m.depthWrite = see ? false : b.depthWrite;
+          m.polygonOffset = V.edges;    // push faces back a hair so the edge lines win
+          m.polygonOffsetFactor = 1;
+          m.polygonOffsetUnits = 1;
+        }
+        this.setEdges(o, V.edges);
+      });
+    }
+    return V;
+  }
+
+  setEdges(mesh, on) {
+    let lines = mesh.children.find((c) => c.userData.isEdges);
+    if (on && !lines) {
+      const geo = new THREE.EdgesGeometry(mesh.geometry, EDGE_ANGLE);
+      lines = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0x0c0d0f, transparent: true }));
+      lines.userData.isEdges = true;
+      lines.raycast = () => {};
+      lines.frustumCulled = false;
+      if (mesh.isSkinnedMesh) {
+        // Lines can't be skinned on the GPU: remember which vertex each end is, and move it every frame.
+        const pos = mesh.geometry.attributes.position, at = new Map();
+        for (let i = pos.count - 1; i >= 0; i--) at.set(`${pos.getX(i)},${pos.getY(i)},${pos.getZ(i)}`, i);
+        const ends = geo.attributes.position;
+        lines.userData.source = Int32Array.from({ length: ends.count },
+          (_, k) => at.get(`${ends.getX(k)},${ends.getY(k)},${ends.getZ(k)}`) ?? 0);
+        // EdgesGeometry rounds nothing, so every end has an exact match
+      }
+      mesh.add(lines);
+    }
+    if (lines) {
+      lines.visible = on;
+      lines.material.color.set(this.view.background === 'light' ? 0x15171a : 0x050607);
+      lines.material.opacity = 0.75 * this.view.opacity;
+    }
+  }
+
+  // Play one of the model's animation clips by name, or stop with '' (back to the rest pose).
+  playClip(name) {
+    if (!this.mixer) return;
+    this.mixer.stopAllAction();
+    this.action = null;
+    const clip = this.clips.find((c) => c.name === name);
+    if (clip) {
+      this.action = this.mixer.clipAction(clip);
+      this.action.play();
+    } else {
+      this.model.traverse((o) => { if (o.isSkinnedMesh) o.skeleton.pose(); });
+      this.mixer.update(0);
+      if (this.view.edges) this.followEdges();
+    }
+  }
+
+  // Skinned meshes: put each edge line's ends where the animated vertices are now.
+  followEdges() {
+    const v = new THREE.Vector3();
+    // bones as of this frame's mixer update (the renderer would only do this later, a frame too late)
+    this.model.updateMatrixWorld(true);
+    const updated = new Set();
+    this.model.traverse((o) => {
+      if (!o.isSkinnedMesh) return;
+      const lines = o.children.find((c) => c.userData.isEdges && c.visible && c.userData.source);
+      if (!lines) return;
+      if (!updated.has(o.skeleton)) { o.skeleton.update(); updated.add(o.skeleton); }
+      const src = lines.userData.source, out = lines.geometry.attributes.position;
+      for (let k = 0; k < src.length; k++) {
+        o.getVertexPosition(src[k], v);
+        out.setXYZ(k, v.x, v.y, v.z);
+      }
+      out.needsUpdate = true;
+    });
+  }
+
+  // The view as a PNG data URL, without the light handles; transparent where the background is 'transparent'.
+  capture() {
+    const shown = this.handles.visible;
+    this.handles.visible = false;
+    this.renderer.render(this.scene, this.camera);
+    const url = this.renderer.domElement.toDataURL('image/png');
+    this.handles.visible = shown;
+    return url;
   }
 
   setFigure(on) { this.figure.visible = on; }
@@ -348,12 +582,12 @@ function sunDir(az, el) {
 
 function makeHandle(color, sun) {
   // Unlit ball (always visible, drawn over the model); the sun gets a ring around it.
-  const mat = new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true });
+  const mat = new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true, toneMapped: false });
   const ball = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), mat);
   ball.renderOrder = 10;
   const ring = new THREE.Mesh(new THREE.RingGeometry(1.35, 1.6, 32),
     new THREE.MeshBasicMaterial({ color: sun ? 0xffd54a : 0xffffff, depthTest: false, transparent: true,
-      opacity: 0.8, side: THREE.DoubleSide }));
+      opacity: 0.8, side: THREE.DoubleSide, toneMapped: false }));
   ring.renderOrder = 10;
   ring.raycast = () => {};
   ring.onBeforeRender = (renderer, scene, camera) => ring.quaternion.copy(camera.quaternion);

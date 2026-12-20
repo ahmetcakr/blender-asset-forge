@@ -92,6 +92,17 @@ class Project:
         with open(self.path('recipe.py'), 'w', encoding='utf-8') as fh:
             fh.write(code)
 
+    def read_analysis(self):
+        try:
+            with open(self.path('analysis.md'), encoding='utf-8') as fh:
+                return fh.read()
+        except OSError:
+            return None
+
+    def write_analysis(self, text):
+        with open(self.path('analysis.md'), 'w', encoding='utf-8') as fh:
+            fh.write(text)
+
     def summary(self):
         m = self.meta
         return {'id': self.id, 'name': m.get('name'), 'kind': m.get('kind'), 'status': m.get('status'),
@@ -102,7 +113,8 @@ class Project:
 
     def detail(self):
         d = self.summary()
-        d.update(meta=self.meta, chat=self.chat, recipe=self.read_recipe(),
+        d.update(meta=self.meta, chat=self.chat, recipe=self.read_recipe(), analysis=self.read_analysis(),
+                 has_bands=os.path.isfile(self.path('analysis.png')),
                  has_model=os.path.isfile(self.path('model.glb')), source=self.source())
         return d
 

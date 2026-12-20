@@ -65,6 +65,16 @@ the rest render flat with outlines. Check:
   and ask for a larger one if details matter.
 - Weapons and tools: blades come from `blade()` (sharp edge, thick middle), never from a flat
   box. Metal parts get `material('metal')` or `'polished'`, gems `'shiny'`, magic `'glow'`.
+- Scratches, brushed steel, rust, grime and worn corners come from `part.wear(...)` (baked
+  textures), when the reference shows them or the user asks; keep them subtle unless it is a wreck.
+- Emblems, engravings, filigree and symbols come from `part.project(...)` with the reference, not
+  from boxes. A front-view picture shows reliefs: keep decorations shallow so the picture fits.
+- Before modeling from a picture, run `forge analyze` on it and write down every part, top to
+  bottom: form, material, ornament with counts, connections, size. Count repeated things.
+- Set the picture-to-model mapping once in `META['reference']`. A detail is either projected, or
+  traced with `f.trace(...)` and extruded (then projected on top); never model it by guessing,
+  or the picture shows it twice. Read the preview's last column and `stats.match`.
+- Iterate with `--draft` (small quick bakes) once a recipe has wear or projections.
 - Build from overlapping closed parts. Weld (`merge`) only when parts must share a surface.
 - Make variants with `params` (color, size, damage) instead of copying recipes.
 - Paint first, then `blotches`, then `weather` once, then `done()`.
@@ -77,6 +87,7 @@ the rest render flat with outlines. Check:
 forge build RECIPE [-o OUT.glb] [--preview [PNG]] [--seed N] [--param k=v]... [--size PX] [--no-human] [--look auto|pbr|flat]
 forge preview RECIPE|MODEL [-o PNG]       # also works on .glb .gltf .fbx .obj from anywhere
 forge inspect RECIPE|MODEL                # size, tris, materials, bones, weights, animations, images
+forge analyze PICTURE [--image PNG]       # a reference measured: bands, px sizes, colors, studs, light
 forge check MODEL [--tris N] [--x|--y|--z MIN:MAX] [--bones N] [--materials N] [--origin base]
 forge new NAME [--dir DIR]
 forge doctor                              # which Blender is used

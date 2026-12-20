@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -47,6 +48,82 @@ def png_size(path):
         head = fh.read(24)
     assert head[:8] == b'\x89PNG\r\n\x1a\n', 'not a PNG'
     return struct.unpack('>II', head[16:24])
+
+
+def write_png(path, w, h, raw_rows):
+    """A minimal RGBA PNG (raw_rows: filter byte + w*4 bytes per row)."""
+    def chunk(kind, data):
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+    with open(path, 'wb') as fh:
+        fh.write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 6, 0, 0, 0))
+                 + chunk(b'IDAT', zlib.compress(raw_rows)) + chunk(b'IEND', b''))
+
+
+def read_glb(path):
+    with open(path, 'rb') as fh:
+        data = fh.read()
+    n = struct.unpack('<I', data[12:16])[0]
+    return json.loads(data[20:20 + n]), data[20 + n + 8:]
+
+
+def glb_image(gltf, binary, texture_index):
+    view = gltf['bufferViews'][gltf['images'][gltf['textures'][texture_index]['source']]['bufferView']]
+    start = view.get('byteOffset', 0)
+    return binary[start:start + view['byteLength']]
+
+
+def png_pixels(data):
+    """RGB pixels of an 8-bit RGB or RGBA PNG (the filters Blender writes), as (r, g, b) tuples."""
+    w, h, depth, kind = struct.unpack('>IIBB', data[16:26])
+    assert depth == 8 and kind in (2, 6), (depth, kind)
+    bpp = 3 if kind == 2 else 4
+    pos, idat = 8, b''
+    while pos < len(data):
+        n = struct.unpack('>I', data[pos:pos + 4])[0]
+        if data[pos + 4:pos + 8] == b'IDAT':
+            idat += data[pos + 8:pos + 8 + n]
+        pos += 12 + n
+    raw, stride, out, prev = zlib.decompress(idat), w * bpp, [], bytearray(w * bpp)
+    for y in range(h):
+        f, line = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        for i in range(stride):
+            a = line[i - bpp] if i >= bpp else 0
+            b, c = prev[i], (prev[i - bpp] if i >= bpp else 0)
+            if f == 1:
+                line[i] = (line[i] + a) & 255
+            elif f == 2:
+                line[i] = (line[i] + b) & 255
+            elif f == 3:
+                line[i] = (line[i] + (a + b) // 2) & 255
+            elif f == 4:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        out += [tuple(line[i:i + 3]) for i in range(0, stride, bpp)]
+        prev = line
+    return out
+
+
+def glb_channel(path, clip, node, prop):
+    """The output values (as tuples) of one animation channel in a .glb."""
+    with open(path, 'rb') as fh:
+        data = fh.read()
+    n = struct.unpack('<I', data[12:16])[0]
+    gltf = json.loads(data[20:20 + n])
+    binary = data[20 + n + 8:]
+    width = {'SCALAR': 1, 'VEC3': 3, 'VEC4': 4}
+    for anim in gltf['animations']:
+        if anim['name'] != clip:
+            continue
+        for ch in anim['channels']:
+            if gltf['nodes'][ch['target']['node']].get('name') == node and ch['target']['path'] == prop:
+                acc = gltf['accessors'][anim['samplers'][ch['sampler']]['output']]
+                view = gltf['bufferViews'][acc['bufferView']]
+                w = width[acc['type']]
+                start = view.get('byteOffset', 0) + acc.get('byteOffset', 0)
+                vals = struct.unpack_from(f'<{acc["count"] * w}f', binary, start)
+                return [vals[i:i + w] for i in range(0, len(vals), w)]
+    raise AssertionError(f'no {clip}/{node}.{prop} channel in {path}')
 
 
 @unittest.skipUnless(HAVE_BLENDER, 'Blender not found')
@@ -173,6 +250,162 @@ class ForgeTest(unittest.TestCase):
         self.assertEqual(json.loads(stdout)['stats']['bones'], 21)     # the rig is in the file
         _, stdout, _ = forge('--json', 'build', recipe, '-o', self.out('mitt.glb'), '--param', 'fingers=false')
         self.assertLess(json.loads(stdout)['stats']['tris'], tris['false'])   # mittens are cheaper
+
+    def test_convert_keeps_animation(self):
+        """Opening an animated file keeps its clips moving (import parks rigs in the rest pose to measure)."""
+        built, opened = self.out('wave.glb'), self.out('wave_opened.glb')
+        forge('build', os.path.join(ROOT, 'tests', 'recipes', 'waving_arm.py'), '-o', built)
+        forge('convert', built, '-o', opened)
+        for path in (built, opened):
+            with self.subTest(file=os.path.basename(path)):
+                rotations = glb_channel(path, 'Wave', 'upper', 'rotation')
+                spread = max(max(q[i] for q in rotations) - min(q[i] for q in rotations) for i in range(4))
+                self.assertGreater(spread, 0.3, f'the upper bone does not move: {rotations[:4]}')
+
+    def test_wear_bakes_textures(self):
+        """Part.wear() bakes color, roughness and metallic images into the .glb in place of vertex colors,
+        the same bytes every time; a dark painted non-metal part is not taken for dark metal."""
+        recipe = os.path.join(ROOT, 'tests', 'recipes', 'worn_box.py')
+        a, b = self.out('worn_a.glb'), self.out('worn_b.glb')
+        _, stdout, _ = forge('--json', 'build', recipe, '-o', a)
+        res = json.loads(stdout)
+        self.assertTrue(all(c['ok'] for c in res['checks']), res['checks'])
+        self.assertTrue(all(n.startswith('forge_') for n in res['stats']['materials']), res['stats']['materials'])
+        forge('build', recipe, '-o', b)
+        self.assertEqual(sha(a), sha(b))
+        with open(a, 'rb') as fh:
+            data = fh.read()
+        n = struct.unpack('<I', data[12:16])[0]
+        gltf = json.loads(data[20:20 + n])
+        self.assertGreaterEqual(len(gltf['images']), 2)          # color, and metallic+roughness packed
+        for mat in gltf['materials']:
+            pbr = mat['pbrMetallicRoughness']
+            self.assertIn('baseColorTexture', pbr)
+            self.assertIn('metallicRoughnessTexture', pbr)
+        for prim in (p for m in gltf['meshes'] for p in m['primitives']):
+            self.assertIn('TEXCOORD_0', prim['attributes'])
+            self.assertNotIn('COLOR_0', prim['attributes'])      # would multiply the baked colors again
+        bad = self.out('bad_wear.py')
+        with open(bad, 'w') as fh:
+            fh.write("import forge as f\ndef build(ctx):\n    m = f.Mesh()\n    m.box((1, 1, 1)).wear(rust=2)\n"
+                     "    return m.done()\n")
+        code, _, err = forge('build', bad, '-o', self.out('bad.glb'), check=False)
+        self.assertNotEqual(code, 0)
+        self.assertIn('wear rust must be between 0 and 1', err)
+
+    def test_project_picture(self):
+        """Part.project() bakes the picture onto the front: the left half red, the right half blue as in
+        plate.png; relief adds a normal map; a missing picture is a clear error."""
+        work = self.out('plate')
+        os.makedirs(work)
+        recipe = os.path.join(work, 'projected_plate.py')
+        with open(os.path.join(ROOT, 'tests', 'recipes', 'projected_plate.py')) as src, open(recipe, 'w') as dst:
+            dst.write(src.read())
+        code, _, err = forge('build', recipe, '-o', self.out('p0.glb'), check=False)
+        self.assertNotEqual(code, 0)
+        self.assertIn('image not found', err)
+        rows = [bytes([0]) + b''.join(bytes((220, 30, 30, 255)) if x < 32 else bytes((30, 30, 220, 255))
+                                     for x in range(64)) for _ in range(64)]
+        write_png(os.path.join(work, 'plate.png'), 64, 64, b''.join(rows))
+        glb = self.out('plate.glb')
+        _, stdout, _ = forge('--json', 'build', recipe, '-o', glb, '--draft')
+        self.assertTrue(all(c['ok'] for c in json.loads(stdout)['checks']))
+        gltf, binary = read_glb(glb)
+        mat = gltf['materials'][0]
+        self.assertIn('normalTexture', mat)
+        color = png_pixels(glb_image(gltf, binary, mat['pbrMetallicRoughness']['baseColorTexture']['index']))
+        # the front faces are where the picture's colors are: count clearly red and clearly blue texels
+        red = sum(1 for r, g, b in color if r > 150 and b < 80)
+        blue = sum(1 for r, g, b in color if b > 150 and r < 80)
+        self.assertGreater(red, 200)
+        self.assertGreater(blue, 200)
+
+    def test_trace_and_match(self):
+        """f.trace() cuts a shape from the reference picture in model coordinates; the build measures
+        how well the front view covers the picture, and the preview gains the overlay column."""
+        work = self.out('cross')
+        os.makedirs(work)
+        recipe = os.path.join(work, 'traced_cross.py')
+        with open(os.path.join(ROOT, 'tests', 'recipes', 'traced_cross.py')) as src, open(recipe, 'w') as dst:
+            dst.write(src.read())
+
+        def opaque(x, y):   # a cross: bar 30..50 wide, arms 10..70 long; the rest see-through
+            return (30 <= x < 50 and 10 <= y < 70) or (10 <= x < 70 and 25 <= y < 45)
+        rows = [bytes([0]) + b''.join(bytes((200, 40, 40, 255)) if opaque(x, y) else bytes((0, 0, 0, 0))
+                                     for x in range(80)) for y in range(80)]
+        write_png(os.path.join(work, 'cross.png'), 80, 80, b''.join(rows))
+        png = self.out('cross.png')
+        _, stdout, _ = forge('--json', 'build', recipe, '-o', self.out('cross.glb'), '--draft',
+                             '--preview', png, '--size', '128')
+        res = json.loads(stdout)
+        # the cross is 0.4 m wide (60 px at 0.005 m/px) and 0.3 m tall, standing on the ground
+        size = res['stats']['bounds']['max'][0] - res['stats']['bounds']['min'][0]
+        self.assertAlmostEqual(size, 0.30, delta=0.01)
+        self.assertAlmostEqual(res['stats']['bounds']['max'][2], 0.30, delta=0.01)
+        match = res['stats']['match']
+        self.assertGreater(match['iou'], 0.9, match)
+        self.assertLess(max(abs(v) for v in match['offset_px']), 1.5, match)
+        self.assertTrue(all(c['ok'] for c in res['checks']), res['checks'])
+        with open(png, 'rb') as fh:
+            w, h = struct.unpack('>II', fh.read(24)[16:24])
+        self.assertEqual((w, h), (4 * 128, 2 * 128))
+
+        # moved off the drawing: the match check fails and says how far
+        code, stdout, _ = forge('--json', 'build', recipe, '-o', self.out('cross2.glb'), '--draft',
+                                '--param', 'shift=0.08', check=False)
+        self.assertNotEqual(code, 0)
+        res = json.loads(stdout)
+        bad = [c for c in res['checks'] if c['rule'] == 'match'][0]
+        self.assertFalse(bad['ok'])
+        self.assertGreater(abs(res['stats']['match']['offset_px'][0]), 10)
+
+        # pick on an empty pixel is a clear error
+        with open(recipe) as fh:
+            text = fh.read()
+        with open(recipe, 'w') as fh:
+            fh.write(text.replace('f.trace()', 'f.trace(pick=(2, 2))'))
+        code, _, err = forge('build', recipe, '-o', self.out('cross3.glb'), check=False)
+        self.assertNotEqual(code, 0)
+        self.assertIn('no outline around pixel', err)
+
+    def test_analyze_picture(self):
+        """forge analyze cuts an object into bands where its width or color changes, finds a line of
+        studs, notes a blade lit from one side, and writes the numbered picture."""
+        def pixel(x, y):
+            if 10 <= y < 40 and (x - 50) ** 2 + (y - 25) ** 2 <= 15 ** 2:       # disc
+                return (200, 200, 205, 255)
+            if 40 <= y < 100 and 44 <= x < 56:                                   # grip with studs
+                if 48 <= x < 52 and any(abs(y - c) < 2 for c in (50, 62, 74, 86)):
+                    return (250, 250, 250, 255)
+                return (40, 30, 25, 255)
+            if 100 <= y < 110 and 25 <= x < 75:                                  # guard
+                return (150, 150, 155, 255)
+            if 110 <= y < 230 and 40 <= x < 60 - (y - 110) // 12:               # blade, dark left half
+                return (60, 60, 65, 255) if x < 50 else (225, 225, 230, 255)
+            return (0, 0, 0, 0)
+        rows = [bytes([0]) + b''.join(bytes(pixel(x, y)) for x in range(100)) for y in range(240)]
+        pic = self.out('sword.png')
+        write_png(pic, 100, 240, b''.join(rows))
+        out = self.out('sword_bands.png')
+        _, stdout, _ = forge('--json', 'analyze', pic, '--image', out)
+        r = json.loads(stdout)
+        self.assertEqual(r['background'], 'transparent')
+        self.assertEqual(r['object']['axis'], 'vertical')
+        self.assertEqual(r['object']['box_px'], [25, 10, 75, 230])
+        starts = [b['from_px'] for b in r['bands']]
+        for edge in (40, 100, 110):   # disc | grip | guard | blade
+            self.assertTrue(any(abs(s - edge) <= 3 for s in starts), (edge, starts))
+        grip = [b for b in r['bands'] if b['from_px'] <= 60 < b['to_px']][0]
+        self.assertEqual(grip['bright_spots']['row']['count'], 4)
+        self.assertAlmostEqual(grip['bright_spots']['row']['spacing_px'], 12, delta=1)
+        blade = r['bands'][-1]
+        self.assertLess(blade['left_minus_right'], -0.3)
+        self.assertTrue(any('darker' in n for n in r['notes']))
+        with open(out, 'rb') as fh:
+            self.assertEqual(struct.unpack('>II', fh.read(24)[16:24]), (100, 240))
+        # the text form names the bands and the studs
+        _, text, _ = forge('analyze', pic)
+        self.assertIn('4 bright spots in a line', text)
 
     def test_surface_kinds_and_blade(self):
         """Metal, polished and glow parts export as glTF PBR and emissive materials; a blade has a

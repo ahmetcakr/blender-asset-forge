@@ -8,6 +8,7 @@ from . import color, noise
 from .color import linear, mix, shade, srgb, to_hex
 from .human import Human, human
 from .mesh import Mesh, Part, material
+from .reference import trace
 
 __all__ = ['Mesh', 'Part', 'material', 'human', 'Human', 'color', 'noise', 'linear', 'mix', 'shade',
-           'srgb', 'to_hex']
+           'srgb', 'to_hex', 'trace']

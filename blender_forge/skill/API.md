@@ -13,6 +13,7 @@ META = {
     'params': {'paint': '#2f4f74'},     # tweakable with --param paint=#7a2a1a (type of the default)
     'budget': {'tris': 900, 'size': {'z': [0.85, 0.92]}},   # checked on every build
     'focus': [(0, 0, 0.88, 0.2)],      # close-ups in the preview: (x, y, z, radius), up to 4
+    # 'reference': {'px': ((0, 0), (900, 1200)), 'to': ((-0.3, 0.8), (0.3, 0.0))},  # see Pictures
 }
 
 def build(ctx):
@@ -90,6 +91,8 @@ All return the part, so calls chain: `m.box(...).rotate((0, 0, 15)).jitter(0.005
 | `mirror(axis='X', about=0)` | mirrored copy across the plane `axis = about` |
 | `paint(color)` | flat color |
 | `material(kind, glow=None, strength=3.0)` | surface kind of the part's faces; see Surfaces below |
+| `wear(scratches=0, brushed=0, rust=0, dirt=0, edges=0)` | wear baked into textures (each 0..1); see Wear below |
+| `project(px=None, to=None, image=None, sides='front', facing=0.3, relief=0.0)` | lay a picture (default: the reference next to the recipe) onto the faces looking to the front; see Pictures below |
 | `gradient(start, end, axis='Z')` | color ramp along an axis |
 | `cut(at, normal=(0, 0, 1))` | slice with a plane, adding an edge loop: then `paint_where(..., per='face')` paints a straight border (hems, cuffs, stripes, waterlines) |
 | `paint_where(color, test, per='corner')` | paint where `test(Vector) -> bool`: collars, cuffs, belts, soles, hairlines. `per='face'` for crisp blocky borders |
@@ -223,6 +226,99 @@ blade.material('polished')
 m.box((0.006, 0.0016, 0.016), at=(x, -0.0036, z), color='#2fb6ff').material('glow', glow='#2fb6ff', strength=1.6)
 guard.material('metal')
 ```
+
+## Wear: scratches, brushed metal, rust, dirt, worn edges
+
+`part.wear(...)` adds surface detail that vertex colors cannot hold. When the model is built, every
+mesh with any wear is UV unwrapped and Cycles bakes three images (color, roughness, metallic) from
+the painted colors plus procedural patterns; the images go inside the .glb and replace the vertex
+colors. Meshes without wear stay vertex colored and cost nothing.
+
+| Amount (0..1) | What it does | Use on |
+|---|---|---|
+| `scratches` | thin light strokes in a few directions, slightly rougher | blades, armor, tools, old paint |
+| `brushed` | fine streaks along the model's longest side | steel blades, machined metal |
+| `rust` | orange-brown patches that stop being metal, rough | iron, old cars, barrels, chains |
+| `dirt` | dark grime in cavities and in patches, rough | everything outdoors, crates, boots |
+| `edges` | corners rubbed lighter and smoother | painted metal, wood, stone, armor |
+
+- Keep it subtle on hero props (0.2–0.5); 1.0 is for wrecks and ruins.
+- `META['texture']` sets the image size (default 512; 256 for small props, 1024 for big ones).
+- Baking adds about 10–20 s to a build. The same recipe and seed still give the same bytes.
+- Vertex colors still decide the base: paint first, then `wear`. `blotches`/`weather` stay cheap
+  vertex-color variation; `wear` is for detail finer than the mesh.
+
+```python
+blade.material('polished').wear(scratches=0.4, brushed=0.6)
+m.cylinder(0.3, 0.9, color='#3d6b8c').material('shiny').wear(rust=0.5, dirt=0.4, edges=0.6)   # old barrel
+```
+
+## Pictures: emblems, engravings, filigree from the reference
+
+Geometry cannot hold an engraved emblem 5 cm wide; the reference picture can. `part.project(...)`
+works like a slide projector pointed at the model's front (-Y): the picture is baked into the color
+texture of the part's faces that look to the front, and fades to the painted color on faces turned
+away. Pair two pixels of the picture with the two model points (X, Z) they land on, once, in
+`META['reference']`; `project()`, `f.trace()` and the match check all use it:
+
+```python
+S = 0.80 / 1115                          # m per px, measured from the reference
+def P(x, y):                             # picture pixel -> model (X, Z), tip of the blade at z = 0
+    return ((x - 465) * S, (1150 - y) * S)
+
+META = {..., 'reference': {'px': ((0, 0), (900, 1200)), 'to': (P(0, 0), P(900, 1200))}}
+
+m.all.project(relief=1.0)                                                          # whole picture, whole model
+skull.project(px=((360, 300), (560, 600)), to=(P(360, 300), P(560, 600)))         # or its own mapping
+```
+
+`META['reference']` takes `px`, `to` and an optional `image` (default: the reference.* next to
+the recipe).
+
+### Shapes cut from the picture: `f.trace()`
+
+A raised emblem, a cut-out guard, a blade's outline: do not guess its points, trace them. `f.trace`
+returns outlines in model (X, Z), in the same mapping, ready for `extrude(..., plane='XZ')` or
+`blade()`. The part then lies exactly on the projected drawing: one emblem, never two.
+
+```python
+cross = f.trace('light', threshold=0.3, pick=(455, 384), region=((415, 340), (495, 425)))[0]
+m.extrude(cross, 0.004, at=(0, -0.066, 0), plane='XZ', color='#e0e4ea').material('polished')
+blade = m.blade(f.trace('shape', region=((420, 560), (520, 1160)))[0], thickness=0.009)
+```
+
+| Argument | Meaning |
+|---|---|
+| `mode` | `'shape'` the object against its background (transparent or a flat border color, default); `'alpha'`; `'dark'` darker than `threshold` (0.35); `'light'` lighter than `threshold` (0.65); `'color'` within `tolerance` (0.15) of `color='#rrggbb'` |
+| `region=((x0, y0), (x1, y1))` | only look inside this pixel box |
+| `pick=(x, y)` | keep only the outline around this pixel: the emblem you point at |
+| `blur`, `simplify`, `min_area` | px: merge speckles first; drop points closer than this to the line (1); drop outlines smaller than this px² (30) |
+| `holes=True` | return `(outline, [hole, ...])` pairs |
+| `px`, `to`, `image` | another mapping than META's |
+
+An emblem framed by a dark line: trace `'light'` with a low threshold (0.25–0.35) and `pick` inside
+it. If it leaks into its surroundings, tighten `region` or the threshold.
+
+### The match check
+
+With `META['reference']`, every build lays an orthographic front render over the picture:
+`stats.match` = `iou` (overlap of the two silhouettes), `model_in_ref`, `ref_in_model` and
+`offset_px` (model center minus picture center, in picture pixels, y down); the `match` check
+wants `iou >= 0.6` (set `budget['match']` to change). The preview gets a fourth column: the model's
+outline in orange on the picture, and below it the difference (red: model only, blue: picture
+only). Move or reshape what is red or blue.
+
+- The picture's transparent background masks itself; with a plain background, give `px` only the
+  object's area and project onto the parts that are in it.
+- `relief` (0.5–2) also bakes the picture's dark lines as engraved into a normal map, so they
+  catch the light.
+- Model a front-view object so the projection fits: the parts sit where the picture shows them, and
+  reliefs stay shallow (about a third as deep as wide) with a broad front. Deep sides get stretched
+  picture; paint them and let `facing` (0..1, default 0.3) fade the projection there.
+- `sides='both'` also projects onto the back, mirrored (a flat shield or coin). Otherwise paint the
+  back as the object's back.
+- Photos bring their own light and shadow; clipart and flat-lit pictures work best.
+- A projection makes 1024 px textures (META['texture'] to change). Use `--draft` while iterating.
 
 ## Mesh: finishing
 

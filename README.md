@@ -17,6 +17,19 @@ without opening Blender:
 - **metal, gloss and glow**: `part.material('metal' | 'polished' | 'shiny' | 'glow')` exports
   standard glTF PBR and emissive materials; `blade()` makes honed edges. The preview renders such
   models lit, with reflections, so the shine can be judged.
+- **wear**: `part.wear(scratches=, brushed=, rust=, dirt=, edges=)` bakes scratches, brushed metal,
+  rust, grime and worn corners into textures inside the .glb (Cycles, about 10–40 s per build;
+  `--draft` for quick tries).
+- **pictures**: `part.project(px=, to=)` lays the reference picture onto the model's front and bakes
+  it into the texture, with an optional engraved relief: emblems, filigree and symbols that
+  geometry cannot hold.
+- **picture analysis**: `forge analyze` measures a reference before modeling: the object cut into
+  bands along its axis (where its width or color changes), sizes in pixels, colors, symmetry, lines
+  of studs or rivets, and which dark halves are light and shade. The web app runs it on every new
+  image and the agent writes a part-by-part analysis (Analysis tab) before the recipe.
+- **tracing and matching**: `f.trace()` cuts outlines from the reference picture in model
+  coordinates, so raised details sit exactly on the drawing; with `META['reference']` each build
+  scores how well the front view covers the picture and the preview shows the overlay.
 
 The same recipe and seed always give the same bytes. Assets live in git as source, not as
 `.blend` files someone clicked together.
@@ -130,6 +143,7 @@ reference: [blender_forge/skill/API.md](blender_forge/skill/API.md).
 forge build RECIPE [-o OUT.glb] [--preview [PNG]] [--seed N] [--param key=value]...
 forge preview RECIPE|MODEL [-o PNG] [--size PX] [--no-human] [--look auto|pbr|flat]
 forge inspect RECIPE|MODEL
+forge analyze PICTURE [-o JSON] [--image PNG]
 forge check MODEL [--tris N] [--x|--y|--z MIN:MAX] [--bones N] [--materials N] [--origin base]
 forge convert RECIPE|MODEL [-o OUT.glb]
 forge ui [--dir WORKSPACE] [--port 5190]

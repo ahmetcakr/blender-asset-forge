@@ -31,13 +31,30 @@ class Cancelled(Exception):
 
 # ---------------------------------------------------------------- shared: building
 
-def build(project, blender=None):
-    """Build recipe.py into model.glb + preview.png and store the stats. Returns the result dict."""
+def build(project, blender=None, draft=False):
+    """Build recipe.py into model.glb + preview.png and store the stats. Returns the result dict.
+    draft: quick small texture bakes, for the agent's own tries (the app builds the final one in full)."""
     res = cli.run({'cmd': 'build', 'recipe': project.path('recipe.py'), 'out': project.path('model.glb'),
                    'preview': project.path('preview.png'), 'size': 512, 'human': True,
-                   'seed': None, 'params': {}}, blender)
+                   'seed': None, 'params': {}, 'draft': draft}, blender)
     project.update(stats=res['stats'], checks=res['checks'], error=None)
     return res
+
+
+def analyze(project, blender=None):
+    """Measure the reference picture: writes analysis.json and analysis.png, returns the text
+    for the agent, or None when the picture cannot be measured (a busy background)."""
+    ref = project.reference()
+    if not ref:
+        return None
+    try:
+        res = cli.run({'cmd': 'analyze', 'input': project.path(ref), 'image': project.path('analysis.png'),
+                       'seed': None, 'params': {}}, blender)
+    except cli.ForgeError:
+        return None
+    with open(project.path('analysis.json'), 'w', encoding='utf-8') as fh:
+        json.dump(res, fh, indent=1)
+    return cli.describe(res)
 
 
 def report(res):
@@ -88,10 +105,14 @@ def _forge_wrapper(project):
 
 
 def _describe_tool(name, inp):
+    if name in ('Write', 'Edit') and os.path.basename(inp.get('file_path', '')) == 'analysis.md':
+        return 'Writing the analysis'
     if name in ('Write', 'Edit'):
         return f'{"Writing" if name == "Write" else "Editing"} {os.path.basename(inp.get("file_path", ""))}'
     if name == 'Read':
         f = os.path.basename(inp.get('file_path', ''))
+        if f == 'analysis.png':
+            return 'Looking at the measured bands'
         return 'Looking at the preview' if f == 'preview.png' else 'Looking at the reference' \
             if f.startswith('reference') else f'Reading {f}'
     if name == 'Bash':
@@ -151,6 +172,19 @@ def run_claude_code(project, text, settings, on_progress, job):
 
 # ---------------------------------------------------------------- Claude API
 
+ANALYSIS_TOOL = {
+    'name': 'save_analysis',
+    'description': 'Save your written analysis of the reference picture (markdown) as analysis.md.',
+    'strict': True,
+    'eager_input_streaming': True,
+    'input_schema': {
+        'type': 'object',
+        'properties': {'markdown': {'type': 'string', 'description': 'The whole analysis.'}},
+        'required': ['markdown'],
+        'additionalProperties': False,
+    },
+}
+
 BUILD_TOOL = {
     'name': 'build_recipe',
     'description': ('Write the complete recipe file (Python source for blender-forge) and build it. '
@@ -206,6 +240,9 @@ def run_api(project, text, settings, on_progress, job, blender=None, client=None
     content = []
     if not messages and project.reference():
         content.append(_image_block(project.path(project.reference())))
+        if os.path.isfile(project.path('analysis.png')):
+            content.append({'type': 'text', 'text': 'The same picture with the measured bands numbered:'})
+            content.append(_image_block(project.path('analysis.png')))
     content.append({'type': 'text', 'text': text})
     messages.append({'role': 'user', 'content': content})
 
@@ -227,7 +264,7 @@ def run_api(project, text, settings, on_progress, job, blender=None, client=None
                 fallbacks='default',
                 output_config={'effort': settings.get('effort') or 'high'},
                 system=system,
-                tools=[BUILD_TOOL],
+                tools=[ANALYSIS_TOOL, BUILD_TOOL],
                 messages=messages,
             ) as stream:
                 msg = stream.get_final_message()
@@ -264,6 +301,16 @@ def run_api(project, text, settings, on_progress, job, blender=None, client=None
             final = ''
         results = []
         for u in uses:
+            if u.name == 'save_analysis':
+                md = (u.input or {}).get('markdown') if isinstance(u.input, dict) else None
+                if not isinstance(md, str) or not md.strip():
+                    results.append({'type': 'tool_result', 'tool_use_id': u.id, 'is_error': True,
+                                    'content': json.dumps({'INVALID_INPUT': 'save_analysis needs {"markdown": "<text>"}'})})
+                    continue
+                project.write_analysis(md)
+                on_progress('Wrote the analysis')
+                results.append({'type': 'tool_result', 'tool_use_id': u.id, 'content': 'Saved analysis.md.'})
+                continue
             code = (u.input or {}).get('code') if isinstance(u.input, dict) else None
             if u.name != 'build_recipe' or not isinstance(code, str) or not code.strip():
                 results.append({'type': 'tool_result', 'tool_use_id': u.id, 'is_error': True,
@@ -272,7 +319,7 @@ def run_api(project, text, settings, on_progress, job, blender=None, client=None
             project.write_recipe(code)
             on_progress('Building the model')
             try:
-                res = build(project, blender)
+                res = build(project, blender, draft=True)
             except cli.ForgeError as e:
                 on_progress(f'Build failed: {e}')
                 results.append({'type': 'tool_result', 'tool_use_id': u.id, 'is_error': True,
