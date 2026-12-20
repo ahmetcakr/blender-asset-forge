@@ -8,10 +8,11 @@ inside the .glb. Meshes without either are left alone.
 """
 
 import json
+import math
 
 import bpy
 
-WEAR = ('scratches', 'brushed', 'rust', 'dirt', 'edges')
+WEAR = ('scratches', 'brushed', 'rust', 'dirt', 'edges', 'grain')
 PREFIX = 'fx_'
 DEFAULT_SIZE = 512
 PROJECT_SIZE = 1024      # a projected picture needs the pixels
@@ -19,8 +20,8 @@ RAYS = 6     # samples when dirt (AO) or worn edges (bevel) trace rays; everythi
 DRAFT = False   # forge build --draft: small, one-sample bakes while iterating
 DRAFT_SIZE = 256
 
-RUST_DARK = (0.16, 0.045, 0.012)     # linear
-RUST_LIGHT = (0.42, 0.13, 0.03)
+RUST_DARK = (0.085, 0.028, 0.009)    # linear
+RUST_LIGHT = (0.27, 0.08, 0.022)
 DIRT = (0.05, 0.04, 0.03)
 
 
@@ -61,7 +62,23 @@ def _picture(path, base):
     from . import reference
     if base and not reference.BASE:
         reference.BASE = base
-    return bpy.data.images.load(reference.path(path, 'project'), check_existing=True)
+    file = reference.path(path, 'project')
+    img = bpy.data.images.load(file, check_existing=True)
+    a = reference.pixels(file)
+    if reference.background(a) is None:
+        return img
+    # no real transparency: cut the background away, so it is never laid on the model
+    name = img.name + '.cut'
+    if name in bpy.data.images:
+        return bpy.data.images[name]
+    h, w = a.shape[:2]
+    cut = a.copy()
+    cut[..., 3] = reference._blur(reference.object_mask(a), 1)
+    out = bpy.data.images.new(name, w, h, alpha=True)
+    out.colorspace_settings.name = img.colorspace_settings.name
+    out.pixels.foreach_set(cut[::-1].ravel())
+    out.pack()
+    return out
 
 
 def _bake(obj, size, base=None):
@@ -192,6 +209,24 @@ class _Net:
         return nd.outputs['Fac']
 
 
+WRAP = 0.75     # how far the wrap evens out: 0 = flat projection (smeared sides), 1 = even all round
+
+
+def _wrapped_x(net, xyz, axis):
+    """The x a point would have in the picture when it is wrapped round the vertical axis: the angle
+    from the front is turned back toward the front (the back mirrors it), then eased, so the front
+    keeps close to the picture and the sides still get some of it instead of one smeared pixel."""
+    cx, cy, k = axis
+    dx = net.math('SUBTRACT', xyz.outputs['X'], cx)
+    dy = net.math('DIVIDE', net.math('SUBTRACT', xyz.outputs['Y'], cy), k)
+    phi = net.math('ARCTAN2', dx, net.math('MULTIPLY', dy, -1.0))          # 0 in front, +-pi behind
+    a = net.math('ABSOLUTE', phi)
+    folded = net.math('MULTIPLY', net.math('SIGN', phi), net.math('MINIMUM', a, net.math('SUBTRACT', math.pi, a)))
+    eased = net.math('DIVIDE', net.math('SINE', net.math('MULTIPLY', folded, WRAP)), math.sin(WRAP * math.pi / 2))
+    rho = net.math('SQRT', net.math('ADD', net.math('MULTIPLY', dx, dx), net.math('MULTIPLY', dy, dy)))
+    return net.math('ADD', net.math('MULTIPLY', rho, eased), cx)
+
+
 def _wear_network(m, span, axis, projections=(), present=WEAR):
     """Build the wear patterns in m's node tree; returns {'out': fn(pass)} that routes color, roughness
     or metallic into an Emission shader for baking."""
@@ -226,8 +261,11 @@ def _wear_network(m, span, axis, projections=(), present=WEAR):
             w, h = pic.size
             x0, y0, x1, y1 = p['px']
             u0, z0, u1, z1 = p['to']
+            xs = xyz.outputs['X']
+            if p['sides'] == 'wrap':
+                xs = _wrapped_x(net, xyz, p['axis'])
             # model (x, z) -> picture pixel -> image UV (v up)
-            u = net.math('MULTIPLY', net.math('SUBTRACT', xyz.outputs['X'], u0), (x1 - x0) / (u1 - u0) / w)
+            u = net.math('MULTIPLY', net.math('SUBTRACT', xs, u0), (x1 - x0) / (u1 - u0) / w)
             u = net.math('ADD', u, x0 / w)
             v = net.math('MULTIPLY', net.math('SUBTRACT', xyz.outputs['Z'], z0), -(y1 - y0) / (z1 - z0) / h)
             v = net.math('ADD', v, 1.0 - y0 / h)
@@ -243,6 +281,8 @@ def _wear_network(m, span, axis, projections=(), present=WEAR):
             if p['sides'] == 'both':
                 toward = net.math('ABSOLUTE', nrm.outputs['Y'])
             face = net.ramp(toward, p['facing'], min(1.0, p['facing'] + 0.25))
+            if p['sides'] == 'wrap':
+                face = 1.0
             cmp = net.node('ShaderNodeMath')
             cmp.operation = 'COMPARE'
             net.set(cmp.inputs[0], which)
@@ -291,6 +331,27 @@ def _wear(net, amounts, color, rough, metal, base_rough, blotch, coords, scaled,
                                                 net.math('MULTIPLY', brushed, 0.35)))
         color = net.mix(color, net.mix(color, white, 0.12), net.math('MULTIPLY', streak, brushed))
 
+    if 'grain' in amounts:     # wood: fine dark lines and broader bands along each part's own long side
+        along = net.attr(PREFIX + 'grainaxis')
+        pick = (net.math('LESS_THAN', along, 0.5), None, net.math('GREATER_THAN', along, 1.5))
+        pick = (pick[0], net.math('SUBTRACT', net.math('SUBTRACT', 1.0, pick[0]), pick[2]), pick[2])
+        lines = bands = None
+        for i in range(3):
+            fine = [s * 260.0] * 3
+            fine[i] = s * 3.0
+            broad = [s * 45.0] * 3
+            broad[i] = s * 1.2
+            ln = net.math('MULTIPLY', noise(scaled(tuple(fine)), 1.0, 6.0, 0.62), pick[i])
+            bd = net.math('MULTIPLY', noise(scaled(tuple(broad)), 1.0, 3.0, 0.5), pick[i])
+            lines = ln if lines is None else net.math('ADD', lines, ln)
+            bands = bd if bands is None else net.math('ADD', bands, bd)
+        amt = amounts['grain']
+        dark = net.mix(color, (0.0, 0.0, 0.0, 1.0), 0.45)
+        color = net.mix(color, dark, net.math('MULTIPLY', net.ramp(lines, 0.5, 0.68), amt, clamp=True))
+        color = net.mix(color, net.mix(color, (0.0, 0.0, 0.0, 1.0), 0.25),
+                        net.math('MULTIPLY', net.ramp(bands, 0.4, 0.65), amt, clamp=True))
+        rough = net.math('ADD', rough, net.math('MULTIPLY', net.ramp(lines, 0.5, 0.68), net.math('MULTIPLY', amt, 0.06)))
+
     if 'scratches' in amounts:
         # long thin strokes in a few directions. Each set is voronoi stretched hard along one turned axis,
         # so its cell edges become long near-parallel lines; a noise mask keeps only pieces of them.
@@ -332,7 +393,9 @@ def _wear(net, amounts, color, rough, metal, base_rough, blotch, coords, scaled,
 
     if 'rust' in amounts:      # patches that eat in from the blotch noise; rust is not metal
         rust_amt = amounts['rust']
-        rust = net.ramp(net.math('ADD', blotch, net.math('MULTIPLY', rust_amt, 0.55)), 0.95, 1.05)
+        # the blotch noise sits around 0.5; the threshold slides with the amount so the covered share
+        # grows about in step with it (0.25 a few spots, 0.5 clear patches, 1.0 nearly all)
+        rust = net.ramp(net.math('ADD', blotch, net.math('MULTIPLY', rust_amt, 0.14)), 0.615, 0.64)
         rust = net.math('MULTIPLY', rust, net.math('GREATER_THAN', rust_amt, 0.001))
         tone = noise(scaled((s * 25,) * 3), 1.0, 3.0)
         rust_col = net.mix((*RUST_DARK, 1), (*RUST_LIGHT, 1), tone)
@@ -382,8 +445,9 @@ def _final_material(m, images):
     """Throw away the bake network; leave a plain Principled BSDF reading the baked images."""
     nt = m.node_tree
     old = next(x for x in nt.nodes if x.type == 'BSDF_PRINCIPLED')
+    kept = ('Emission Color', 'Emission Strength', 'Transmission Weight', 'IOR')
     keep = {k: old.inputs[k].default_value[:] if hasattr(old.inputs[k].default_value, '__len__')
-            else old.inputs[k].default_value for k in ('Emission Color', 'Emission Strength')}
+            else old.inputs[k].default_value for k in kept}
     nt.nodes.clear()
     out = nt.nodes.new('ShaderNodeOutputMaterial')
     bsdf = nt.nodes.new('ShaderNodeBsdfPrincipled')
@@ -402,6 +466,6 @@ def _final_material(m, images):
         nm.uv_map = 'UVMap'
         nt.links.new(tex.outputs['Color'], nm.inputs['Color'])
         nt.links.new(nm.outputs['Normal'], bsdf.inputs['Normal'])
-    bsdf.inputs['Emission Color'].default_value = keep['Emission Color']
-    bsdf.inputs['Emission Strength'].default_value = keep['Emission Strength']
+    for k in kept:
+        bsdf.inputs[k].default_value = keep[k]
     nt.links.new(bsdf.outputs['BSDF'], out.inputs['Surface'])

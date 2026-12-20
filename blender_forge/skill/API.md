@@ -31,7 +31,8 @@ It may be a function of the params too.
 
 Budget keys: `tris`, `verts`, `bones`, `materials` (maxima), `size` (`{axis: [min, max]}`),
 `weights` (bone weights per vertex, default 4), `floating` (groups of parts hanging in the air,
-default 0; `None` turns the check off for models whose parts really are apart).
+default 0; `None` turns the check off for models whose parts really are apart), `flat` (min
+thickness : narrow side of each `inflate()` part, default 0.3; lower it for plaques and reliefs).
 
 ## Conventions
 
@@ -67,8 +68,10 @@ center instead of the middle.
 | `sphere(radius, at, rot, scale=None, subdiv=2, segments=None, rings=None, color)` | ico sphere (subdiv 1 = 20 faces, 2 = 80, 3 = 320) or UV sphere with `segments`/`rings` |
 | `torus(radius, thickness, at, axis='Z', rot, segments=12, sides=6, color)` | ring |
 | `lathe(profile, segments=12, at, axis='Z', rot, color, colors=None, caps=True, angle=360)` | spin `[(radius, height), ...]` bottom to top; radius 0 makes a pole; `colors` = one per band |
+| `f.lathe_profile(outline, steps=24, ends='closed')` | a front outline (a trace) as a lathe profile: at each height the radius is half the outline's width. `ends` `'closed'` (poles at both ends), `'top'` (open rim at the bottom: helmets, bells), `'open'`. For things round when seen from above: helmets, pots, vases, domes, bottles, columns |
 | `extrude(shape, depth, at, plane='XY', rot, color, anchor='center', top_scale=1)` | prism from a 2D polygon (concave ok). `plane='XZ'`: drawn as seen from the front, thickness along Y. `'YZ'`: seen from the side |
 | `sweep(path, profile, color, scales=None, closed=False, caps=True)` | closed 2D profile swept along a 3D path; `scales` tapers per point |
+| `inflate(outline, depth, back=None, at, plane='XZ', rot, color, profile='round', step=None, rim=0, detail=0, detail_size=0.01, band=None, over=None)` | **a solid swollen from a 2D outline**, thickest far from the edge and closing smoothly at it (a membrane under pressure): heads, skulls, helmets, shells, cushions, leaves, sculpted ornaments, anything an `extrude` would leave a cookie-cut plate. On `'XZ'` the front swells `depth` toward -Y and the back `back` (default depth) toward +Y. `profile` `'round'` (quarter circle), `'dome'` (gentle), `'flat'` (plateau, rounded edge); `rim` keeps a straight wall at the edge. `step` is the mesh spacing (default: longer side / 24, or `detail_size / 2.5` with detail; tris ≈ 4.6 × area / step²: a 0.11 × 0.17 m head with detail is about 4000). `detail` (m) presses the reference picture's fine relief into the front as real geometry: lighter rises, darker sinks; only features smaller than `detail_size` m count, and it fades out within `band` m of the edge, so the outline stays put. `over=part` (another inflate part, same plane) layers it on that part: it swells from that part's front and back surfaces, `depth`/`back` being how far it stands out (`back=0`: front only), so an inner part (a skull face in a helmet, a gem on a boss) does not cross the outer one; outside that part's outline it is only `depth` thick. Builds fail the `flat` check when an inflated part is thinner than 0.3 × its narrow side |
 | `blade(outline, thickness=0.012, edge=0.012, spine=None, spine_thickness=None, at, rot, color, edge_color=None)` | **sharpened plate** from a 2D outline drawn as seen from the front (u = X, v = Z): sword, axe and knife blades, spearheads, sickles, crescents. The outline is a sharp edge; `edge` m inside, the plate reaches `thickness` (a number or `fn(u, v)` to thin the tip). `spine` (outline indices or `fn(u, v) -> bool`) keeps a blunt back. The honed band is painted `edge_color` (default: lighter). Give it `.material('polished')` |
 | `skin(nodes, links, color, subdiv=1, smooth=0)` | **one seamless organic surface** around a stick figure: people, animals, monsters, trees, roots. `nodes = {name: ((x, y, z), radius)}` (radius or `(rx, ry)`), `links = [(a, b, color), ...]`. Each face takes the color of the link it wraps. `subdiv` 0 boxy, 1 low-poly round, 2 smooth (4× tris); `smooth` 0..1 rounds branch joints |
 
@@ -91,7 +94,7 @@ All return the part, so calls chain: `m.box(...).rotate((0, 0, 15)).jitter(0.005
 | `mirror(axis='X', about=0)` | mirrored copy across the plane `axis = about` |
 | `paint(color)` | flat color |
 | `material(kind, glow=None, strength=3.0)` | surface kind of the part's faces; see Surfaces below |
-| `wear(scratches=0, brushed=0, rust=0, dirt=0, edges=0)` | wear baked into textures (each 0..1); see Wear below |
+| `wear(scratches=0, brushed=0, rust=0, dirt=0, edges=0, grain=0)` | wear baked into textures (each 0..1); see Wear below |
 | `project(px=None, to=None, image=None, sides='front', facing=0.3, relief=0.0)` | lay a picture (default: the reference next to the recipe) onto the faces looking to the front; see Pictures below |
 | `gradient(start, end, axis='Z')` | color ramp along an axis |
 | `cut(at, normal=(0, 0, 1))` | slice with a plane, adding an edge loop: then `paint_where(..., per='face')` paints a straight border (hems, cuffs, stripes, waterlines) |
@@ -207,6 +210,7 @@ light, and it exports as a standard glTF PBR material that game engines read:
 | `'metal'` | steel, iron, bronze, worn gold | 1 / 0.42 |
 | `'polished'` | blade steel, bright gold, chrome, mirrors | 1 / 0.18 |
 | `'glow'` | runes, lamps, crystals, magic, screens: also `glow='#hex'`, `strength` (1.5–3) | 0 / 0.6 + emissive |
+| `'glass'` | window panes, lantern glass, bottles, lenses: see-through (glTF transmission, IOR 1.45) | 0 / 0.04 |
 
 - Paint metal parts in their own color: steel `#c9cfd6`, iron `#8a8f96`, gold `#d8a93e`, bronze
   `#b07a45`, copper `#c47a52`. The kind adds the shine, the color stays.
@@ -216,6 +220,9 @@ light, and it exports as a standard glTF PBR material that game engines read:
   fail the `dark_metal` check when more than 5 % of the metal surface is darker than `#6c6c6c`.
 - Paint a glowing part in a darker version of its glow color, not white, or it reads as a white
   lamp. Each glow color is its own material, so keep to a few.
+- Glass is a thin pane (2–4 mm), painted near white (`#e8f0f0`) or lightly tinted. Paint it after
+  `weather`, or the baked shading darkens the pane. `forge render --engine cycles` shows what is
+  behind it; the preview and EEVEE renders show it see-through but simpler.
 - Every kind adds a material: a weapon may have 3–5, a prop 1–3.
 - The preview switches to a lit, reflective render by itself as soon as the model has metal,
   gloss or glow, so you can judge the shine (`--look flat` to compare with the plain look).
@@ -227,7 +234,7 @@ m.box((0.006, 0.0016, 0.016), at=(x, -0.0036, z), color='#2fb6ff').material('glo
 guard.material('metal')
 ```
 
-## Wear: scratches, brushed metal, rust, dirt, worn edges
+## Wear: scratches, brushed metal, rust, dirt, worn edges, wood grain
 
 `part.wear(...)` adds surface detail that vertex colors cannot hold. When the model is built, every
 mesh with any wear is UV unwrapped and Cycles bakes three images (color, roughness, metallic) from
@@ -238,9 +245,10 @@ colors. Meshes without wear stay vertex colored and cost nothing.
 |---|---|---|
 | `scratches` | thin light strokes in a few directions, slightly rougher | blades, armor, tools, old paint |
 | `brushed` | fine streaks along the model's longest side | steel blades, machined metal |
-| `rust` | orange-brown patches that stop being metal, rough | iron, old cars, barrels, chains |
+| `rust` | dark orange-brown patches that stop being metal, rough; about the share covered (0.4 ≈ 15 %, 1.0 ≈ most of it) | iron, old cars, barrels, chains |
 | `dirt` | dark grime in cavities and in patches, rough | everything outdoors, crates, boots |
 | `edges` | corners rubbed lighter and smoother | painted metal, wood, stone, armor |
+| `grain` | wood grain streaks along this part's own longest side, so each plank runs its own way | planks, hafts, handles, furniture |
 
 - Keep it subtle on hero props (0.2–0.5); 1.0 is for wrecks and ruins.
 - `META['texture']` sets the image size (default 512; 256 for small props, 1024 for big ones).
@@ -250,6 +258,7 @@ colors. Meshes without wear stay vertex colored and cost nothing.
 
 ```python
 blade.material('polished').wear(scratches=0.4, brushed=0.6)
+m.box((0.7, 0.02, 0.09), at=(0, -0.22, z), color='#6a3d22').wear(grain=0.85, dirt=0.3)            # one plank
 m.cylinder(0.3, 0.9, color='#3d6b8c').material('shiny').wear(rust=0.5, dirt=0.4, edges=0.6)   # old barrel
 ```
 
@@ -294,6 +303,7 @@ blade = m.blade(f.trace('shape', region=((420, 560), (520, 1160)))[0], thickness
 | `pick=(x, y)` | keep only the outline around this pixel: the emblem you point at |
 | `blur`, `simplify`, `min_area` | px: merge speckles first; drop points closer than this to the line (1); drop outlines smaller than this px² (30) |
 | `holes=True` | return `(outline, [hole, ...])` pairs |
+| `within=outline`, `inset=0` | keep only what lies inside another outline (model coordinates, e.g. an earlier trace), `inset` m in from its edge: the mask of a layer that must stay on its part (`trace('color', ..., within=helm_outline, inset=0.004)`) |
 | `px`, `to`, `image` | another mapping than META's |
 
 An emblem framed by a dark line: trace `'light'` with a low threshold (0.25–0.35) and `pick` inside
@@ -308,8 +318,8 @@ wants `iou >= 0.6` (set `budget['match']` to change). The preview gets a fourth 
 outline in orange on the picture, and below it the difference (red: model only, blue: picture
 only). Move or reshape what is red or blue.
 
-- The picture's transparent background masks itself; with a plain background, give `px` only the
-  object's area and project onto the parts that are in it.
+- The picture's background never lands on the model: a transparent one masks itself, and a flat
+  color or a checkerboard painted in as fake transparency is cut away from the border in.
 - `relief` (0.5–2) also bakes the picture's dark lines as engraved into a normal map, so they
   catch the light.
 - Model a front-view object so the projection fits: the parts sit where the picture shows them, and
@@ -317,6 +327,13 @@ only). Move or reshape what is red or blue.
   picture; paint them and let `facing` (0..1, default 0.3) fade the projection there.
 - `sides='both'` also projects onto the back, mirrored (a flat shield or coin). Otherwise paint the
   back as the object's back.
+- `sides='wrap'` wraps the picture all the way round the model's vertical axis (through the middle
+  of the model built so far: project last): the front stays close to the picture, the sides keep
+  readable pattern instead of a smear, and the back continues it mirrored. For decoration that goes
+  round: helmets, vases, armor, columns, barrels. Give a part that shows something only the front
+  has (an eye slit, a face, a lock) its own region of the picture with `px`/`to`, or the back gets
+  a copy of it: `back.project(px=((0, 400), (713, 600)), to=((x0, 0.236), (x1, 0.07)), sides='wrap')`
+  lays the face plate's ornament on the back of the head. The last projection on a face wins.
 - Photos bring their own light and shadow; clipart and flat-lit pictures work best.
 - A projection makes 1024 px textures (META['texture'] to change). Use `--draft` while iterating.
 

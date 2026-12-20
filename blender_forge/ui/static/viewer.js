@@ -110,6 +110,7 @@ export class Viewer {
     this.scene.add(this.grids.dark, this.grids.light);
     this.view = { ...VIEW_DEFAULTS };
     this.figure = makeFigure();
+    this.figure.visible = false;
     this.scene.add(this.figure);
 
     this.model = null;

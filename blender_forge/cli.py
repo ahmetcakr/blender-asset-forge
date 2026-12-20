@@ -285,6 +285,35 @@ def _main(argv=None):
     an.add_argument('-o', '--out', help='also write the result as JSON here')
     an.add_argument('--image', metavar='PNG', help='write a copy of the picture with the bands numbered')
 
+    def look_opts(sp, size):
+        sp.add_argument('--size', type=int, default=size, help=f'height in pixels (default {size})')
+        sp.add_argument('--width', type=int, help='width in pixels (default: the same as --size, a square)')
+        sp.add_argument('--backdrop', default='dark', help='dark, light, warm or a #hex color (default dark)')
+        sp.add_argument('--azimuth', type=float, help='camera turned from the front, degrees (default -30)')
+        sp.add_argument('--elevation', type=float, help='camera looking down, degrees (default 14)')
+        sp.add_argument('--lens', type=float, help='focal length in mm (default 60)')
+        sp.add_argument('--samples', type=int, help='render samples (default 64)')
+        sp.add_argument('--exposure', type=float, help='brighter (+1) or darker (-1)')
+        sp.add_argument('--hdri', help="one of Blender's studio lights, e.g. forest.exr (default interior.exr)")
+        sp.add_argument('--bloom', type=float, help='glow spill for glowing parts, 0 to turn off (default 0.5)')
+        sp.add_argument('--engine', choices=['eevee', 'cycles'],
+                        help='eevee: fast; cycles: path traced, slower, true glass and glow that lights (default eevee)')
+
+    r = sub.add_parser('render', help='a beauty shot of one or more models on a studio backdrop')
+    r.add_argument('inputs', nargs='+', help='recipes or model files; several stand side by side')
+    r.add_argument('-o', '--out', help='output .png (default: <first input name>.png here)')
+    recipe_opts(r)
+    look_opts(r, 1024)
+
+    t = sub.add_parser('turntable', help='a looping animation of a model turning around (GIF, WebP or MP4)')
+    t.add_argument('input', help='recipe or model file; a rig plays its first animation while turning')
+    t.add_argument('-o', '--out', help='output .gif, .webp, .mp4, or a folder for the PNG frames '
+                                       '(default: <input name>.gif here)')
+    t.add_argument('--frames', type=int, default=72, help='frames for one full turn (default 72)')
+    t.add_argument('--fps', type=int, default=24, help='frames per second (default 24)')
+    recipe_opts(t)
+    look_opts(t, 480)
+
     u = sub.add_parser('ui', help='open the local web app (upload an image, get a model)')
     u.add_argument('--dir', default='forge-workspace', help='workspace folder (default ./forge-workspace)')
     u.add_argument('--port', type=int, default=5190)
@@ -370,6 +399,46 @@ def _main(argv=None):
             with open(a.out, 'w', encoding='utf-8') as fh:
                 json.dump(res, fh, indent=1)
         print(json.dumps(res, indent=2) if a.json else describe(res))
+        return 0
+
+    if a.cmd in ('render', 'turntable'):
+        inputs = a.inputs if a.cmd == 'render' else [a.input]
+        default = f'{stem(inputs[0])}.' + ('png' if a.cmd == 'render' else 'gif')
+        out = os.path.abspath(a.out or default)
+        args.update(cmd='render', inputs=[os.path.abspath(x) for x in inputs], size=a.size, backdrop=a.backdrop,
+                    azimuth=a.azimuth, elevation=a.elevation, lens=a.lens, samples=a.samples,
+                    exposure=a.exposure, hdri=a.hdri, bloom=a.bloom, engine=a.engine, width=a.width)
+        if a.cmd == 'render':
+            args['out'] = out
+            res = run(args, a.blender, a.verbose)
+            print(json.dumps(res, indent=2) if a.json else os.path.relpath(res['out']))
+            return 0
+        ext = os.path.splitext(out)[1].lower()
+        if ext and ext not in ('.gif', '.webp', '.mp4'):
+            raise SystemExit(f'forge: turntable writes .gif, .webp, .mp4 or a folder, not {ext}')
+        ffmpeg = shutil.which('ffmpeg')
+        if ext and not ffmpeg:
+            raise SystemExit('forge: making a .gif/.webp/.mp4 needs ffmpeg on PATH; '
+                             'give a folder as -o to keep the PNG frames instead')
+        import tempfile
+        frames_dir = tempfile.mkdtemp(prefix='forge_turntable_') if ext else out
+        args.update(out=frames_dir, frames=a.frames)
+        res = run(args, a.blender, a.verbose)
+        if ext:
+            src = ['-framerate', str(a.fps), '-i', os.path.join(frames_dir, 'frame_%04d.png')]
+            if ext == '.gif':
+                enc = ['-vf', 'split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=sierra2_4a',
+                       '-loop', '0']
+            elif ext == '.webp':
+                enc = ['-c:v', 'libwebp', '-lossless', '0', '-q:v', '82', '-loop', '0']
+            else:
+                enc = ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '18']
+            proc = subprocess.run([ffmpeg, '-y', '-loglevel', 'error', *src, *enc, out],
+                                  capture_output=True, text=True)
+            shutil.rmtree(frames_dir, ignore_errors=True)
+            if proc.returncode != 0:
+                raise SystemExit(f'forge: ffmpeg failed: {proc.stderr.strip()[-800:]}')
+        print(os.path.relpath(out))
         return 0
 
     if a.cmd == 'ui':

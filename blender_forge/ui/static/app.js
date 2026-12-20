@@ -517,7 +517,15 @@ function wire() {
   // views and tabs
   for (const b of $$('#view-tabs button')) b.onclick = () => setView(b.dataset.view);
   for (const b of $$('#side-tabs button')) b.onclick = () => setTab(b.dataset.tab);
-  $('#t-figure').onclick = (e) => { const on = !e.target.classList.contains('on'); e.target.classList.toggle('on', on); viewer.setFigure(on); };
+  // the scale figure is off unless the user turned it on; the choice is remembered
+  const figureOn = localStorage.getItem('forge.figure') === '1';
+  $('#t-figure').classList.toggle('on', figureOn);
+  viewer.setFigure(figureOn);
+  $('#t-figure').onclick = (e) => {
+    const on = !e.target.classList.contains('on');
+    e.target.classList.toggle('on', on); viewer.setFigure(on);
+    localStorage.setItem('forge.figure', on ? '1' : '0');
+  };
   $('#t-wire').onclick = (e) => { const on = !e.target.classList.contains('on'); e.target.classList.toggle('on', on); viewer.setWire(on); };
   $('#t-reset').onclick = () => viewer.resetView();
   setupLightPanel();

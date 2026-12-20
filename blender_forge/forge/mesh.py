@@ -81,6 +81,7 @@ KINDS = {
     'metal': (1.0, 0.42),      # steel, iron, bronze, worn gold
     'polished': (1.0, 0.18),   # mirror steel, bright gold, chrome
     'glow': (0.0, 0.6),        # emissive: runes, lamps, crystals, magic (needs a glow color)
+    'glass': (0.0, 0.04),      # see-through, tinted by the painted color: windows, bottles, lenses
 }
 
 
@@ -117,10 +118,86 @@ def material(kind='matte', glow=None, strength=3.0):
     if kind == 'glow':
         bsdf.inputs['Emission Color'].default_value = _color.linear(glow)
         bsdf.inputs['Emission Strength'].default_value = strength
+    if kind == 'glass':
+        glass(m)
     return m
 
 
+def glass(m):
+    """Make a material see-through (glTF KHR_materials_transmission), thin like a pane."""
+    bsdf = next(n for n in m.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
+    bsdf.inputs['Transmission Weight'].default_value = 1.0
+    bsdf.inputs['IOR'].default_value = 1.45
+    for prop, value in (('use_raytrace_refraction', True), ('use_transparent_shadow', True),
+                        ('use_screen_refraction', True), ('use_thickness_from_shadow', False)):
+        if hasattr(m, prop):
+            setattr(m, prop, value)
+    if hasattr(m, 'thickness_mode'):
+        m.thickness_mode = 'SLAB'
+    for n in m.node_tree.nodes:    # a pane 2 mm thick: what is behind it is barely shifted
+        if n.type == 'OUTPUT_MATERIAL' and 'Thickness' in n.inputs:
+            n.inputs['Thickness'].default_value = 0.002
+
+
 # ---------------------------------------------------------------- parts
+
+def _surface_at(base, pts):
+    """Front and back heights of an inflated part at 2D points of its own plane (0 outside it)."""
+    import numpy as np
+    co, T = base['co'], base['tris']
+    A, B, C = co[T[:, 0]], co[T[:, 1]], co[T[:, 2]]
+    det = (B[:, 1] - C[:, 1]) * (A[:, 0] - C[:, 0]) + (C[:, 0] - B[:, 0]) * (A[:, 1] - C[:, 1])
+    det = np.where(np.abs(det) < 1e-18, 1e-18, det)
+    front, back = np.zeros(len(pts)), np.zeros(len(pts))
+    for lo in range(0, len(pts), 256):
+        p = pts[lo:lo + 256]
+        dx, dy = p[:, None, 0] - C[None, :, 0], p[:, None, 1] - C[None, :, 1]
+        l1 = ((B[:, 1] - C[:, 1])[None] * dx + (C[:, 0] - B[:, 0])[None] * dy) / det[None]
+        l2 = ((C[:, 1] - A[:, 1])[None] * dx + (A[:, 0] - C[:, 0])[None] * dy) / det[None]
+        l3 = 1 - l1 - l2
+        worst = np.minimum(np.minimum(l1, l2), l3)
+        k = worst.argmax(1)                     # the triangle the point is in (or nearest to it)
+        r = np.arange(len(p))
+        inside = worst[r, k] > -1e-6
+        w1, w2, w3 = l1[r, k], l2[r, k], l3[r, k]
+        t = T[k]
+        for out, val in ((front, base['front']), (back, base['back'])):
+            v = w1 * val[t[:, 0]] + w2 * val[t[:, 1]] + w3 * val[t[:, 2]]
+            out[lo:lo + 256] = np.where(inside, v, 0.0)
+    return front, back
+
+
+def lathe_profile(outline, steps=24, ends='closed'):
+    """A front outline [(x, z), ...] (a trace of a helmet, pot, dome, bottle, column) as a profile
+    [(radius, z), ...] for Mesh.lathe(), bottom to top: at each of `steps` heights the radius is
+    half the outline's width there. ends='closed' adds poles (radius 0) at the bottom and top,
+    'top' only at the top (an open helmet rim), 'open' none. Center the lathe on the outline:
+    at=((min x + max x) / 2, y, 0) of its widest part, or 0 for a picture centered on the model."""
+    pts = [tuple(map(float, p)) for p in outline]
+    if len(pts) < 3:
+        raise ValueError('lathe_profile: the outline needs at least 3 points')
+    if ends not in ('closed', 'top', 'open'):
+        raise ValueError("lathe_profile: ends must be 'closed', 'top' or 'open'")
+    zs = [p[1] for p in pts]
+    z0, z1 = min(zs), max(zs)
+    prof = []
+    for i in range(int(steps)):
+        z = z0 + (z1 - z0) * (i + 0.5) / steps
+        xs = []
+        for (ax, az), (bx, bz) in zip(pts, pts[1:] + pts[:1]):
+            if (az > z) != (bz > z):
+                xs.append(ax + (z - az) * (bx - ax) / (bz - az))
+        if xs:
+            prof.append(((max(xs) - min(xs)) / 2, z))
+    if not prof:
+        raise ValueError('lathe_profile: the outline has no height')
+    if ends == 'closed':
+        prof.insert(0, (0.0, z0))
+    else:
+        prof.insert(0, (prof[0][0], z0))
+    prof.append((0.0, z1) if ends in ('closed', 'top') else (prof[-1][0], z1))
+    return prof
+
 
 class Part:
     """A group of vertices in a Mesh (one primitive, or a copy). Methods return self to chain."""
@@ -264,12 +341,14 @@ class Part:
             f.material_index = i
         return self
 
-    def wear(self, scratches=0.0, brushed=0.0, rust=0.0, dirt=0.0, edges=0.0):
+    def wear(self, scratches=0.0, brushed=0.0, rust=0.0, dirt=0.0, edges=0.0, grain=0.0):
         """Wear on the part's faces, each 0..1, baked into textures when the model is exported:
         scratches (thin crossing lines), brushed (fine streaks along the model's long side, for
         metal), rust (orange-brown patches that stop being metal), dirt (dark grime in cavities
-        and patches), edges (corners rubbed bright). The painted colors stay underneath."""
-        amounts = {'scratches': scratches, 'brushed': brushed, 'rust': rust, 'dirt': dirt, 'edges': edges}
+        and patches), edges (corners rubbed bright), grain (wood grain along this part's own
+        long side: each plank gets its own direction). The painted colors stay underneath."""
+        amounts = {'scratches': scratches, 'brushed': brushed, 'rust': rust, 'dirt': dirt, 'edges': edges,
+                   'grain': grain}
         for k, v in amounts.items():
             if not 0.0 <= float(v) <= 1.0:
                 raise ValueError(f'wear {k} must be between 0 and 1, not {v!r}')
@@ -278,11 +357,21 @@ class Part:
             if v and layers.get('fx_' + k) is None:
                 layers.new('fx_' + k)
         faces = self.faces
+        if grain and layers.get('fx_grainaxis') is None:
+            layers.new('fx_grainaxis')
+            faces = self.faces
         for k, v in amounts.items():
             layer = layers.get('fx_' + k)
             if layer is not None:
                 for f in faces:
                     f[layer] = float(v)
+        if grain:    # the grain runs along the part's longest side (0 = X, 1 = Y, 2 = Z)
+            lo, hi = self.bounds()
+            size = hi - lo
+            axis = float(max(range(3), key=lambda i: size[i]))
+            layer = layers.get('fx_grainaxis')
+            for f in faces:
+                f[layer] = axis
         return self
 
     def project(self, px=None, to=None, image=None, sides='front', facing=0.3, relief=0.0):
@@ -292,17 +381,24 @@ class Part:
         to=((u0, z0), (u1, z1)) the model points (X, Z in m, as built) they land on; both default to
         META['reference']. image: a file path, relative to the recipe; default META's image, else
         the reference.* next to it. sides='both' also projects
-        onto faces looking back (+Y), seen mirrored. Faces turned away by more than `facing` (0..1)
+        onto faces looking back (+Y), seen mirrored. sides='wrap' wraps the picture all the way round
+        the part's vertical axis (helmets, vases, armor, columns: decoration that goes round): the
+        front stays close to the picture, the sides are not smeared and the back continues it
+        mirrored; facing is then not used. Faces turned away by more than `facing` (0..1)
         fade to their painted color. relief > 0 (about 0.5..2) also bakes the picture's dark lines
         as engraved, so they catch the light. Wear on the same faces lies on top."""
         from . import reference
         (x0, y0, x1, y1), (u0, z0, u1, z1) = reference.mapping(px, to, 'project')
         if image is None and reference.SPEC:
             image = reference.SPEC.get('image')
-        if sides not in ('front', 'both'):
-            raise ValueError("project: sides must be 'front' or 'both'")
+        if sides not in ('front', 'both', 'wrap'):
+            raise ValueError("project: sides must be 'front', 'both' or 'wrap'")
         spec = {'image': image, 'px': [x0, y0, x1, y1], 'to': [u0, z0, u1, z1], 'sides': sides,
                 'facing': float(facing), 'relief': float(relief)}
+        if sides == 'wrap':     # wrapped around the model's vertical axis, its plan an ellipse
+            lo, hi = self.mesh.all.bounds()
+            w, d = max(hi[0] - lo[0], 1e-6), max(hi[1] - lo[1], 1e-6)
+            spec['axis'] = [round((lo[0] + hi[0]) / 2, 5), round((lo[1] + hi[1]) / 2, 5), round(d / w, 5)]
         if spec not in self.mesh._projections:
             self.mesh._projections.append(spec)
         index = self.mesh._projections.index(spec) + 1
@@ -355,6 +451,7 @@ class Mesh:
         self.layer = self.bm.loops.layers.float_color.new('Col')
         self._materials = [('matte', None, 3.0)]   # slot 0: every face starts matte
         self._projections = []                    # Part.project() pictures, baked after the build
+        self._inflated = []                       # inflate() parts, for the 'flat' check
 
     def _material_slot(self, kind, glow, strength):
         key = (kind, glow if kind == 'glow' else None, float(strength) if kind == 'glow' else 3.0)
@@ -602,6 +699,244 @@ class Mesh:
                 loop[self.layer] = lin
         return part
 
+    def inflate(self, outline, depth, back=None, at=(0, 0, 0), plane='XZ', rot=None, color=DEFAULT_COLOR,
+                profile='round', step=None, rim=0.0, detail=0.0, detail_size=0.01, band=None,
+                image=None, px=None, to=None, over=None):
+        """A solid that swells out of a 2D outline [(u, v), ...] like a pillow: thickest far from
+        the edge, closing smoothly at it. Unlike extrude() it is not a cookie cut from a plate:
+        heads, skulls, helmets, shells, cushions, leaves, bellies, padded leather, sculpted
+        ornaments. The outline may be concave (f.trace() outlines work as they are).
+
+        plane/at/rot as in extrude(); on 'XZ' the front swells toward -Y by `depth` m and the back
+        toward +Y by `back` m (default: depth). profile: 'round' (quarter circle: steep at the edge,
+        full in the middle), 'dome' (gentle all the way), 'flat' (a plateau with rounded edges).
+        step: mesh spacing in m (default: the outline's longer side / 24, finer with detail); triangles grow with
+        (size / step)^2, about 4 per step^2 of area. rim > 0 keeps a straight wall that thick
+        at the edge.
+
+        detail > 0 (m) presses the reference picture's fine relief into the front as real
+        geometry: lighter than its surroundings rises, darker sinks, up to `detail` m. Only
+        detail smaller than detail_size (m) counts, so a dark area is not dug out as a hole; it
+        fades out within `band` m of the edge (default detail_size, at least 2 steps), so the outline stays where it
+        is. Without a step it picks one fine enough (detail_size / 2.5), so budget the triangles. image/px/to as in Part.project(); default
+        META['reference'].
+        """
+        import numpy as np
+        from mathutils.geometry import delaunay_2d_cdt
+        if profile not in ('round', 'dome', 'flat'):
+            raise ValueError("inflate: profile must be 'round', 'dome' or 'flat'")
+        pts = [tuple(map(float, p)) for p in outline]
+        if len(pts) < 3:
+            raise ValueError('inflate outline needs at least 3 points')
+        if _signed_area(pts) < 0:
+            pts.reverse()
+        depth = float(depth)
+        back = depth if back is None else float(back)
+        if depth < 0 or back < 0 or rim < 0 or detail < 0:
+            raise ValueError('inflate: depth, back, rim and detail must not be negative')
+        us, vs = [p[0] for p in pts], [p[1] for p in pts]
+        span = (max(us) - min(us), max(vs) - min(vs))
+        if not step:     # relief needs points closer than its own features, or it folds
+            step = min(max(span) / 24, detail_size / 2.5) if detail > 0 else max(span) / 24
+        step = float(step)
+        if step <= 0:
+            raise ValueError('inflate: step must be positive')
+        # the outline, cut so no edge is longer than a step
+        ring = []
+        for i, a in enumerate(pts):
+            b = pts[(i + 1) % len(pts)]
+            k = max(1, int(math.ceil(math.dist(a, b) / step)))
+            ring += [(a[0] + (b[0] - a[0]) * j / k, a[1] + (b[1] - a[1]) * j / k) for j in range(k)]
+        nb = len(ring)
+        seg_a = np.array(ring)
+        seg_b = np.roll(seg_a, -1, axis=0)
+
+        def edge_distance(q):          # distance of points q (n, 2) to the outline
+            d = seg_b - seg_a
+            ll = np.maximum((d * d).sum(1), 1e-18)
+            t = np.clip(((q[:, None, :] - seg_a[None]) * d[None]).sum(2) / ll[None], 0, 1)
+            c = seg_a[None] + t[..., None] * d[None]
+            return np.sqrt(((q[:, None, :] - c) ** 2).sum(2)).min(1)
+
+        def inside(q):                 # even-odd test of points q (n, 2) against the outline
+            x, y = q[:, 0:1], q[:, 1:2]
+            ax, ay, bx, by = seg_a[None, :, 0], seg_a[None, :, 1], seg_b[None, :, 0], seg_b[None, :, 1]
+            cross = (ay > y) != (by > y)
+            xs = ax + (y - ay) * (bx - ax) / np.where(by == ay, 1e-18, by - ay)
+            return ((cross & (x < xs)).sum(1) % 2) == 1
+
+        # a staggered (triangle-friendly) grid inside, kept half a step off the edge
+        gu = np.arange(min(us) + step / 2, max(us), step)
+        rows = []
+        for r, v in enumerate(np.arange(min(vs) + step / 2, max(vs), step * 0.866)):
+            rows.append(np.stack([gu + (step / 2 if r % 2 else 0), np.full(len(gu), v)], 1))
+        grid = np.concatenate(rows) if rows else np.zeros((0, 2))
+        # a ring of points a little inside the outline, so the steep first slope is even all round
+        nrm = np.zeros_like(seg_a)
+        d1 = seg_a - np.roll(seg_a, 1, axis=0)
+        d2 = seg_b - seg_a
+        for d in (d1, d2):
+            ln = np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-12)
+            nrm += np.stack([-d[:, 1], d[:, 0]], 1) / ln       # left of the way round: inside
+        nrm /= np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-12)
+        inner = seg_a + nrm * step * 0.6
+        if len(inner):
+            inner = inner[inside(inner)]
+            inner = inner[edge_distance(inner) > step * 0.45]
+            keep = []
+            for q in inner:                                    # thin it where corners bunch it up
+                if all((q[0] - k[0]) ** 2 + (q[1] - k[1]) ** 2 > (step * 0.6) ** 2 for k in keep[-8:]):
+                    keep.append(q)
+            inner = np.array(keep).reshape(-1, 2)
+        if len(grid):
+            grid = grid[inside(grid)]
+            grid = grid[edge_distance(grid) > step * 1.1]
+        grid = np.concatenate([inner, grid]) if len(inner) else grid
+        extra = [Vector(p) for p in grid]
+        for _ in range(4):
+            # a triangle with all three corners on the outline would have no thickness: give it a middle
+            out = delaunay_2d_cdt([Vector(p) for p in ring] + extra, [(i, (i + 1) % nb) for i in range(nb)],
+                                  [list(range(nb))], 1, 1e-9)
+            edge = np.array([any(o < nb for o in ids) for ids in out[3]])
+            flat = [t for t in out[2] if len(t) == 3 and all(edge[i] for i in t)]
+            if not flat:
+                break
+            extra += [(out[0][a] + out[0][b] + out[0][c]) / 3 for a, b, c in flat]
+        else:
+            raise ValueError('inflate: the outline is too thin for this step; give a smaller step')
+        co = np.array([tuple(v) for v in out[0]])
+        tris = [t for t in out[2] if len(t) == 3]
+        n = len(co)
+
+        # height: the surface a membrane fixed at the outline makes under even pressure (smooth,
+        # with no crease where the swelling from opposite edges meets), then shaped by the profile
+        T = np.array(tris)
+        ea, wt = [], []
+        mass = np.zeros(n)
+        for k in range(3):              # cotangent weights: the true Laplacian on uneven triangles
+            i, j, o = T[:, k], T[:, (k + 1) % 3], T[:, (k + 2) % 3]
+            e1, e2 = co[i] - co[o], co[j] - co[o]
+            cross = np.abs(e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0])
+            ea.append(np.stack([i, j], 1))
+            wt.append(0.5 * (e1 * e2).sum(1) / np.maximum(cross, 1e-18))
+            np.add.at(mass, o, cross / 6)
+        ea, wt = np.concatenate(ea), np.concatenate(wt)
+        deg = np.zeros(n)
+        np.add.at(deg, ea[:, 0], wt)
+        np.add.at(deg, ea[:, 1], wt)
+        pin = edge | (deg <= 0)
+        dist = np.where(edge, 0.0, edge_distance(co))
+        free = ~pin
+
+        def lap(x):                     # (D - W) x on the free points, the pinned ones held at 0
+            x = np.where(free, x, 0.0)
+            acc = np.zeros(n)
+            np.add.at(acc, ea[:, 0], wt * x[ea[:, 1]])
+            np.add.at(acc, ea[:, 1], wt * x[ea[:, 0]])
+            return np.where(free, deg * x - acc, 0.0)
+
+        p = np.zeros(n)                 # conjugate gradients on (D - W) p = area
+        r = np.where(free, mass / max(mass.max(), 1e-30), 0.0)
+        d = r.copy()
+        rr = r @ r
+        for _ in range(4 * int(math.sqrt(n)) + 50):
+            ad = lap(d)
+            alpha = rr / max(d @ ad, 1e-30)
+            p += alpha * d
+            r -= alpha * ad
+            rr2 = r @ r
+            if rr2 < 1e-24 * max(n, 1):
+                break
+            d = r + (rr2 / rr) * d
+            rr = rr2
+        p = np.clip(p / max(p.max(), 1e-12), 0, 1)
+        if profile == 'round':
+            h = np.sqrt(p)
+        elif profile == 'dome':
+            h = p
+        else:
+            q = np.clip(p / 0.3, 0, 1)
+            h = np.sqrt(np.clip(1 - (1 - q) ** 2, 0, 1)) * 0.85 + 0.15 * p
+        front = h * depth
+        if detail > 0:
+            from . import reference
+            mp = reference.mapping(px, to, 'inflate')
+            if image is None and reference.SPEC:
+                image = reference.SPEC.get('image')
+            a = reference.pixels(reference.path(image, 'inflate'))
+            lum = (0.2126 * a[..., 0] + 0.7152 * a[..., 1] + 0.0722 * a[..., 2]).astype(np.float32)
+            alpha = a[..., 3]
+            (x0, y0, x1, y1), (u0, z0, u1, z1) = mp
+            r = abs(detail_size * (x1 - x0) / (u1 - u0))
+            fine = (lum - reference._blur(lum, r)) * alpha
+            # the mesh can only hold detail about two steps wide: smooth finer pixels away first,
+            # or each point picks one pixel and the surface turns into facets
+            fine = reference._blur(fine, abs(step * (x1 - x0) / (u1 - u0)) * 0.75)
+            H, W = lum.shape
+            pix = np.array([reference.to_pixel(u, v, mp) for u, v in co])
+            ix = np.clip(np.round(pix[:, 0]).astype(int), 0, W - 1)
+            iy = np.clip(np.round(pix[:, 1]).astype(int), 0, H - 1)
+            f = fine[iy, ix]
+            spread = float(np.std(f[~edge])) if (~edge).any() else 0.0
+            if spread > 1e-6:
+                bw = band if band is not None else max(2 * step, detail_size)
+                fade = np.clip(dist / max(bw, 1e-9), 0, 1)
+                fade = fade * fade * (3 - 2 * fade)
+                front = front + detail * np.clip(f / (2 * spread), -1, 1) * fade
+                front = np.maximum(front, 0.0)
+
+        m = _place(at, rot, None) @ _PLANES[plane.upper()]
+        half = rim / 2
+        wf = front + half                       # local height of the front and the back surface
+        wb = -h * back - half
+        if over is not None:
+            # sit on another inflated part: start from its surfaces, front and back, so this one is
+            # a raised layer on it (a skull face on a helmet) instead of a second solid crossing it
+            base = getattr(over, '_inflate', None)
+            if base is None:
+                raise ValueError('inflate: over= must be a part made by inflate()')
+            to_base = base['m'].inverted() @ m
+            if max(abs(to_base[i][2] - (1.0 if i == 2 else 0.0)) for i in range(3)) > 1e-6:
+                raise ValueError('inflate: over= needs the same plane and rot as that part')
+            q = np.array([tuple((to_base @ Vector((u, v, 0)))[:3]) for u, v in co])
+            bf, bb = _surface_at(base, q[:, :2])
+            wf = wf + bf - q[:, 2]
+            if back > 0:
+                wb = wb + bb - q[:, 2]
+            else:     # front only: its back hides just inside the part below, never on its surface
+                wb = bf - q[:, 2] - min(0.003, max(depth, 1e-4))
+        new = self.bm.verts.new
+        vf = [new(m @ Vector((u, v, wf[i]))) for i, (u, v) in enumerate(co)]
+        # where both sides meet at the edge they share the point, so the solid is closed
+        shared = edge & (np.abs(wf - wb) < 1e-7)
+        vb = [vf[i] if shared[i] else new(m @ Vector((u, v, wb[i]))) for i, (u, v) in enumerate(co)]
+        face = self.bm.faces.new
+        for a_, b_, c_ in tris:
+            face((vf[a_], vf[b_], vf[c_]))
+            face((vb[c_], vb[b_], vb[a_]))
+        # a wall along the outline where the sides do not meet (rim, or sitting on another part)
+        count = set()
+        for a_, b_, c_ in tris:
+            count.update(((a_, b_), (b_, c_), (c_, a_)))
+        for a_, b_ in list(count):
+            if (b_, a_) in count:
+                continue
+            if shared[a_] and shared[b_]:
+                continue
+            if shared[a_]:
+                face((vf[b_], vf[a_], vb[b_]))
+            elif shared[b_]:
+                face((vf[b_], vf[a_], vb[a_]))
+            else:
+                face((vf[b_], vf[a_], vb[a_], vb[b_]))
+        verts = list(dict.fromkeys(vf + vb))
+        if over is None:      # a layer on another part is judged with that part
+            self._inflated.append({'thickness': round(depth + back + rim, 4), 'width': round(min(span), 4),
+                                   'center': [round(c, 3) for c in m @ Vector((sum(us) / len(us), sum(vs) / len(vs), 0))]})
+        part = self._part(verts, color)
+        part._inflate = {'m': m, 'co': co, 'tris': np.array(tris), 'front': wf, 'back': wb}
+        return part
+
     def sweep(self, path, profile, color=DEFAULT_COLOR, scales=None, closed=False, caps=True):
         """Sweep a closed 2D profile [(x, y), ...] along a 3D path [(x, y, z), ...].
 
@@ -842,5 +1177,7 @@ class Mesh:
         obj = bpy.data.objects.new(self.name, me)
         if self._projections:
             obj['forge_projections'] = json.dumps(self._projections)
+        if self._inflated:
+            obj['forge_inflated'] = json.dumps(self._inflated)
         bpy.context.scene.collection.objects.link(obj)
         return obj

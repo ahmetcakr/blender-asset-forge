@@ -2,7 +2,7 @@
 
 **Build 3D game assets from Python recipes, with headless Blender, and check them before they ship.**
 
-![Five assets built from recipes: oil barrel, traffic cone, wooden crate, short sword, rock](docs/gallery.png)
+![Four models built from Python recipes: iron lantern, bearded axe, heraldic shield, treasure chest](docs/hero.png)
 
 Coding agents can write the geometry, but they can't see it. blender-forge closes that loop
 without opening Blender:
@@ -17,8 +17,12 @@ without opening Blender:
 - **metal, gloss and glow**: `part.material('metal' | 'polished' | 'shiny' | 'glow')` exports
   standard glTF PBR and emissive materials; `blade()` makes honed edges. The preview renders such
   models lit, with reflections, so the shine can be judged.
-- **wear**: `part.wear(scratches=, brushed=, rust=, dirt=, edges=)` bakes scratches, brushed metal,
-  rust, grime and worn corners into textures inside the .glb (Cycles, about 10–40 s per build;
+- **inflate**: `m.inflate(outline, depth)` swells a traced outline into a smooth solid (heads,
+  skulls, cushions) instead of a cut-out plate, and can press the picture's relief into it as real
+  geometry. Builds flag inflated parts that are still too flat from the side.
+- **glass**: `part.material('glass')` exports see-through panes (glTF transmission).
+- **wear**: `part.wear(scratches=, brushed=, rust=, dirt=, edges=, grain=)` bakes scratches, brushed
+  metal, rust, grime, worn corners and wood grain into textures inside the .glb (Cycles, about 10–40 s per build;
   `--draft` for quick tries).
 - **pictures**: `part.project(px=, to=)` lays the reference picture onto the model's front and bakes
   it into the texture, with an optional engraved relief: emblems, filigree and symbols that
@@ -30,6 +34,9 @@ without opening Blender:
 - **tracing and matching**: `f.trace()` cuts outlines from the reference picture in model
   coordinates, so raised details sit exactly on the drawing; with `META['reference']` each build
   scores how well the front view covers the picture and the preview shows the overlay.
+
+- **render and turntable**: `forge render` makes a studio shot (several models in a row), and
+  `forge turntable` a spinning GIF, WebP or MP4 that plays the model's animation.
 
 The same recipe and seed always give the same bytes. Assets live in git as source, not as
 `.blend` files someone clicked together.
@@ -49,6 +56,18 @@ preview: oil_barrel.png
 ```
 
 ![Preview sheet: front and side with a 1.8 m figure, a view from above, two 3/4 views and a close-up](docs/preview_sheet.png)
+
+## Showcase
+
+Each model shows one thing the engine does. The recipes are in [examples/](examples/); every frame
+below is rendered from the built `.glb` with `forge turntable --engine cycles`.
+
+| | |
+|:-:|:-:|
+| ![Iron lantern](docs/showcase/iron_lantern.gif) | ![Bearded axe](docs/showcase/bearded_axe.gif) |
+| **[Iron lantern](examples/iron_lantern.py)**<br>glass panes, a glowing flame, rust | **[Bearded axe](examples/bearded_axe.py)**<br>`blade()` edge, brushed steel, glowing runes, wood grain |
+| ![Heraldic shield](docs/showcase/heraldic_shield.gif) | ![Treasure chest](docs/showcase/treasure_chest.gif) |
+| **[Heraldic shield](examples/heraldic_shield/recipe.py)**<br>traced from a [reference picture](examples/heraldic_shield/reference.png), match 0.995 | **[Treasure chest](examples/treasure_chest.py)**<br>planks with grain, iron bands, 520 coins |
 
 ## The web app: from an image to a model
 
@@ -149,6 +168,8 @@ forge convert RECIPE|MODEL [-o OUT.glb]
 forge ui [--dir WORKSPACE] [--port 5190]
 forge skill [DEST]
 forge new NAME [--dir DIR]
+forge render INPUT... [-o PNG] [--size PX] [--width PX] [--engine eevee|cycles] [--backdrop dark|light|warm]
+forge turntable INPUT -o OUT.gif|.webp|.mp4|DIR [--frames 72] [--fps 24] [--size PX]
 forge doctor
 ```
 
@@ -175,7 +196,7 @@ it, look at the preview, fix it, and repeat.
 ## Tests
 
 ```bash
-python -m unittest discover -s tests -v    # runs the real CLI, Blender and the web server; ~80 s
+python -m unittest discover -s tests -v    # runs the real CLI, Blender and the web server; ~3 min
 ```
 
 ## Roadmap

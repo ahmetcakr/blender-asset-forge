@@ -7,6 +7,7 @@ import glob
 import hashlib
 import json
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -293,6 +294,55 @@ class ForgeTest(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertIn('wear rust must be between 0 and 1', err)
 
+    def test_glass_and_grain(self):
+        """material('glass') exports as see-through (KHR_materials_transmission); wear(grain) puts
+        streaks into the baked color, so a plank's color varies more than without it."""
+        def recipe(grain):
+            path = self.out(f'pane_{grain}.py')
+            with open(path, 'w') as fh:
+                fh.write("import forge as f\ndef build(ctx):\n    m = f.Mesh('pane')\n"
+                         f"    m.box((0.8, 0.1, 0.05), at=(0, 0, 0.025), color='#8a5a34').wear(dirt=0.2, grain={grain})\n"
+                         "    m.box((0.3, 0.004, 0.3), at=(0, 0, 0.2), color='#e8f0f0').material('glass')\n"
+                         "    return m.done()\n")
+            return path
+
+        spread = {}
+        for grain in (0.0, 1.0):
+            glb = self.out(f'pane_{grain}.glb')
+            forge('build', recipe(grain), '-o', glb)
+            gltf, binary = read_glb(glb)
+            glass = [mat for mat in gltf['materials'] if mat['name'].startswith('forge_glass')]
+            self.assertEqual(len(glass), 1, [mat['name'] for mat in gltf['materials']])
+            self.assertEqual(glass[0]['extensions']['KHR_materials_transmission']['transmissionFactor'], 1)
+            wood = next(mat for mat in gltf['materials'] if mat['name'].startswith('forge_vertex_color'))
+            px = [p for p in png_pixels(glb_image(gltf, binary, wood['pbrMetallicRoughness']['baseColorTexture']['index']))
+                  if sum(p) > 60 and p[0] > p[2] + 20]                  # the wood's texels, not the empty space
+            lum = [sum(p) / 3 for p in px]
+            mean = sum(lum) / len(lum)
+            spread[grain] = (sum((v - mean) ** 2 for v in lum) / len(lum)) ** 0.5
+        self.assertGreater(spread[1.0], spread[0.0] * 1.5, spread)
+
+    def test_render_and_turntable(self):
+        """forge render writes a still of the given size (wide with --width, several models in a row);
+        forge turntable writes its frames into a folder, or a GIF when ffmpeg is there."""
+        cone = os.path.join(ROOT, 'examples', 'traffic_cone.py')
+        crate = os.path.join(ROOT, 'examples', 'wooden_crate.py')
+        still = self.out('still.png')
+        forge('render', cone, '-o', still, '--size', '64', '--samples', '4')
+        self.assertEqual(png_size(still), (64, 64))
+        wide = self.out('wide.png')
+        forge('render', cone, crate, '-o', wide, '--size', '48', '--width', '96', '--samples', '4')
+        self.assertEqual(png_size(wide), (96, 48))
+        frames = self.out('frames')
+        forge('turntable', cone, '-o', frames, '--frames', '3', '--size', '48', '--samples', '2')
+        self.assertEqual(sorted(os.listdir(frames)), ['frame_0000.png', 'frame_0001.png', 'frame_0002.png'])
+        self.assertNotEqual(sha(os.path.join(frames, 'frame_0000.png')), sha(os.path.join(frames, 'frame_0001.png')))
+        if shutil.which('ffmpeg'):
+            gif = self.out('turn.gif')
+            forge('turntable', cone, '-o', gif, '--frames', '3', '--size', '48', '--samples', '2')
+            with open(gif, 'rb') as fh:
+                self.assertEqual(fh.read(4), b'GIF8')
+
     def test_project_picture(self):
         """Part.project() bakes the picture onto the front: the left half red, the right half blue as in
         plate.png; relief adds a normal map; a missing picture is a clear error."""
@@ -319,6 +369,103 @@ class ForgeTest(unittest.TestCase):
         blue = sum(1 for r, g, b in color if b > 150 and r < 80)
         self.assertGreater(red, 200)
         self.assertGreater(blue, 200)
+
+    def test_inflate(self):
+        """inflate() swells a traced outline into a closed solid, depth to the front and back to the
+        back, with the outline where it was; detail presses the picture's fine relief in (a light
+        dot rises) without moving the edge; over= layers one inflated part on another; lathe_profile spins an outline;
+        trace(within=) cuts a shape to another outline; a part much
+        thinner than wide fails the flat check."""
+        work = self.out('disc')
+        os.makedirs(work)
+        recipe = os.path.join(work, 'inflated_disc.py')
+        with open(os.path.join(ROOT, 'tests', 'recipes', 'inflated_disc.py')) as src, open(recipe, 'w') as dst:
+            dst.write(src.read())
+
+        def px(x, y):       # a grey disc 60 px across with a small white dot at its middle
+            r2 = (x - 39.5) ** 2 + (y - 39.5) ** 2
+            if r2 > 30 ** 2:
+                return (0, 0, 0, 0)
+            return (255, 255, 255, 255) if r2 < 4 ** 2 else (120, 120, 120, 255)
+        rows = [bytes([0]) + b''.join(bytes(px(x, y)) for x in range(80)) for y in range(80)]
+        write_png(os.path.join(work, 'disc.png'), 80, 80, b''.join(rows))
+
+        def build(name, *params):
+            args = [a for k in params for a in ('--param', k)]
+            code, stdout, _ = forge('--json', 'build', recipe, '-o', self.out(name), *args, check=False)
+            return code, json.loads(stdout)
+
+        code, plain = build('disc.glb')
+        self.assertEqual(code, 0, plain['checks'])
+        lo, hi = plain['stats']['bounds']['min'], plain['stats']['bounds']['max']
+        self.assertAlmostEqual(hi[0] - lo[0], 0.30, delta=0.01)          # 60 px at 0.005 m/px
+        self.assertAlmostEqual(hi[1] - lo[1], 0.12, delta=0.004)         # depth + back
+        self.assertAlmostEqual(-lo[1] / (hi[1] - lo[1]), 0.07 / 0.12, delta=0.03)   # front swells toward -Y
+        self.assertAlmostEqual(plain['stats']['inflated'][0]['ratio'], 0.12 / 0.3, delta=0.02)
+        flat = [c for c in plain['checks'] if c['rule'] == 'flat'][0]
+        self.assertTrue(flat['ok'], flat)
+
+        code, relief = build('disc_relief.glb', 'detail=0.01')
+        self.assertEqual(code, 0, relief['checks'])
+        rlo, rhi = relief['stats']['bounds']['min'], relief['stats']['bounds']['max']
+        self.assertLess(rlo[1], lo[1] - 0.004)                           # the light dot stands out
+        self.assertAlmostEqual(rhi[0] - rlo[0], hi[0] - lo[0], delta=0.001)   # the edge stayed
+
+        # a layer over the disc rises from the disc's own front, not from the middle; the back
+        # stays as it was and the layer is judged with the disc, not as a flat part of its own
+        code, layered = build('disc_layer.glb', 'layer=0.02')
+        self.assertEqual(code, 0, layered['checks'])
+        llo, lhi = layered['stats']['bounds']['min'], layered['stats']['bounds']['max']
+        self.assertAlmostEqual(llo[1], lo[1] - 0.02, delta=0.004)
+        self.assertAlmostEqual(lhi[1], hi[1], delta=0.001)
+        self.assertEqual(len(layered['stats']['inflated']), 1)
+        self.assertEqual(layered['stats']['floating'], [])
+
+        # lathe_profile turns the front outline into a profile: the disc spins into a ball
+        code, ball = build('disc_ball.glb', 'shape=lathe')
+        self.assertEqual(code, 0, ball['checks'])
+        blo, bhi = ball['stats']['bounds']['min'], ball['stats']['bounds']['max']
+        for axis in (0, 1, 2):
+            self.assertAlmostEqual(bhi[axis] - blo[axis], 0.30, delta=0.012)
+
+        # trace(within=, inset=) keeps only the part of the shape inside another outline
+        _, cut = build('disc_within.glb', 'shape=within')     # covers only part of the picture
+        clo, chi = cut['stats']['bounds']['min'], cut['stats']['bounds']['max']
+        self.assertAlmostEqual(chi[0] - clo[0], 0.15 - 0.05 - 0.01, delta=0.008)
+
+        code, thin = build('disc_thin.glb', 'depth=0.01', 'back=0.01')
+        self.assertNotEqual(code, 0)
+        flat = [c for c in thin['checks'] if c['rule'] == 'flat'][0]
+        self.assertFalse(flat['ok'])
+        self.assertIn('from the side it is a plate', flat['detail'])
+
+    def test_project_wrap(self):
+        """sides='wrap' lays the picture all the way round a round part (the front alone covers about
+        half of it); a painted-in background (opaque white around the object) is never laid on it."""
+        work = self.out('can')
+        os.makedirs(work)
+        recipe = os.path.join(work, 'wrapped_can.py')
+        with open(os.path.join(ROOT, 'tests', 'recipes', 'wrapped_can.py')) as src, open(recipe, 'w') as dst:
+            dst.write(src.read())
+
+        def px(x, y):       # a red band 20 px either side of the middle, on opaque white
+            return (220, 30, 30, 255) if 20 <= x < 60 and 10 <= y < 50 else (255, 255, 255, 255)
+        rows = [bytes([0]) + b''.join(bytes(px(x, y)) for x in range(80)) for y in range(80)]
+        write_png(os.path.join(work, 'can.png'), 80, 80, b''.join(rows))
+
+        share = {}
+        for sides in ('front', 'wrap'):
+            glb = self.out(f'can_{sides}.glb')
+            forge('build', recipe, '-o', glb, '--param', f'sides={sides}')
+            gltf, binary = read_glb(glb)
+            mat = gltf['materials'][0]
+            pixels = png_pixels(glb_image(gltf, binary, mat['pbrMetallicRoughness']['baseColorTexture']['index']))
+            red = sum(1 for p in pixels if p[0] > 150 and p[1] < 90 and p[2] < 90)
+            blue = sum(1 for p in pixels if p[2] > 120 and p[0] < 110)
+            white = sum(1 for p in pixels if min(p[:3]) > 230)
+            share[sides] = red / max(red + blue, 1)
+            self.assertEqual(white, 0, f'{sides}: the white background was laid on the can')
+        self.assertGreater(share['wrap'], share['front'] * 1.5, share)
 
     def test_trace_and_match(self):
         """f.trace() cuts a shape from the reference picture in model coordinates; the build measures

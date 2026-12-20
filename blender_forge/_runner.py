@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import bpy  # noqa: E402
 
-from forge import analyze, measure, preview, reference, scene, texture  # noqa: E402
+from forge import analyze, measure, preview, reference, scene, showcase, texture  # noqa: E402
 
 
 class Params(dict):
@@ -123,6 +123,7 @@ def cmd_build(a):
     rules = dict(meta.get('budget') or {})
     rules.setdefault('floating', 0)   # made parts must hold together; imported files are not judged
     rules.setdefault('dark_metal', 0.05)
+    rules.setdefault('flat', 0.3)
     if matched:
         rules.setdefault('match', 0.6)
     if 'origin' not in rules and meta.get('origin', 'base') == 'base' and len(objs) == 1:
@@ -187,7 +188,32 @@ def cmd_analyze(a):
     return analyze.analyze(a['input'], a.get('image'))
 
 
-COMMANDS = {'analyze': cmd_analyze, 'convert': cmd_convert, 'build': cmd_build, 'preview': cmd_preview, 'inspect': cmd_inspect, 'check': cmd_check,
+def cmd_render(a):
+    inputs = a['inputs']
+    if len(inputs) == 1:
+        objs, _ = _load_any(inputs[0], a.get('seed'), a.get('params'))
+    else:   # several models: recipes are built and exported first, then all are imported together
+        import tempfile
+        tmp = tempfile.mkdtemp(prefix='forge_render_')
+        files = []
+        for i, path in enumerate(inputs):
+            if path.endswith('.py'):
+                built, _, _ = run_recipe(path, a.get('seed'))
+                files.append(os.path.join(tmp, f'{i}.glb'))
+                scene.export_glb([o for o in built if o.parent is None], files[-1])
+            else:
+                files.append(path)
+        scene.reset()
+        objs = []
+        for path in files:
+            objs += scene.import_file(path)
+    opts = {k: a[k] for k in ('size', 'frames', 'backdrop', 'azimuth', 'elevation', 'lens', 'samples',
+                              'hdri', 'bloom', 'spin', 'exposure', 'engine', 'width') if a.get(k) is not None}
+    written = showcase.render(scene.with_children(objs), a['out'], **opts)
+    return {'out': os.path.abspath(a['out']), 'files': written}
+
+
+COMMANDS = {'render': cmd_render, 'analyze': cmd_analyze, 'convert': cmd_convert, 'build': cmd_build, 'preview': cmd_preview, 'inspect': cmd_inspect, 'check': cmd_check,
             'doctor': cmd_doctor}
 
 

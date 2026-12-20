@@ -121,6 +121,28 @@ def background(a):
     return np.median(border, axis=0)
 
 
+def object_mask(a, tolerance=0.12):
+    """1 on the object, 0 on its background. A picture without real transparency is filled in from
+    its border along the background color (a flat color, or a checkerboard painted in as fake
+    transparency), so bright spots inside the object stay part of it."""
+    if background(a) is None:
+        return (a[..., 3] >= 0.5).astype(np.float32)
+    bg = object_field(a, tolerance) < 0
+    reach = np.zeros_like(bg)
+    reach[0, :], reach[-1, :], reach[:, 0], reach[:, -1] = bg[0, :], bg[-1, :], bg[:, 0], bg[:, -1]
+    while True:
+        grow = reach.copy()
+        grow[1:] |= reach[:-1]
+        grow[:-1] |= reach[1:]
+        grow[:, 1:] |= reach[:, :-1]
+        grow[:, :-1] |= reach[:, 1:]
+        grow &= bg
+        if (grow == reach).all():
+            break
+        reach = grow
+    return (~reach).astype(np.float32)
+
+
 def object_field(a, tolerance=0.12):
     """> 0 where the picture shows the object, < 0 on its background (alpha or a flat border color)."""
     bg = background(a)
@@ -268,7 +290,8 @@ def _inside(pt, loop):
 
 
 def trace(mode='shape', region=None, pick=None, image=None, px=None, to=None, threshold=None,
-          color=None, tolerance=None, blur=0, simplify=1.0, min_area=30, holes=False):
+          color=None, tolerance=None, blur=0, simplify=1.0, min_area=30, holes=False, within=None,
+          inset=0.0):
     """Outlines of shapes in the reference picture, in model coordinates (X, Z in m, as built),
     ready for Mesh.extrude(outline, depth, plane='XZ') or Mesh.blade(outline): the extruded part
     then lies exactly on the projected drawing.
@@ -282,6 +305,8 @@ def trace(mode='shape', region=None, pick=None, image=None, px=None, to=None, th
     blur (px) merges speckles first; simplify (px) drops points closer than that to the line;
     outlines smaller than min_area px^2 are dropped.
     px/to/image: the same mapping as Part.project(); default META['reference'].
+    within=outline (model coordinates, e.g. another trace) keeps only what lies inside it, inset m
+    in from its edge: the skull inside a helmet's outline, never spilling over the cheek guards.
     Returns a list of outlines [(x, z), ...] counter-clockwise, biggest first; with holes=True a
     list of (outline, [hole, ...]) instead.
     """
@@ -299,6 +324,25 @@ def trace(mode='shape', region=None, pick=None, image=None, px=None, to=None, th
             raise ValueError(f'trace: region {region} is outside the {W} x {H} picture')
     f = _field(a, mode, threshold, color, tolerance)
     f = _blur(f, blur)[ry0:ry1, rx0:rx1]
+    if within is not None:
+        poly = np.array([to_pixel(u, z, m) for u, z in within], dtype=np.float64)
+        if len(poly) < 3:
+            raise ValueError('trace: within needs an outline of at least 3 points')
+        ys, xs = np.mgrid[ry0:ry1, rx0:rx1]
+        x, y = xs.ravel()[:, None] + 0.0, ys.ravel()[:, None] + 0.0
+        ax, ay = poly[None, :, 0], poly[None, :, 1]
+        bx, by = np.roll(poly[:, 0], -1)[None], np.roll(poly[:, 1], -1)[None]
+        inside = np.zeros(x.shape[0], dtype=bool)
+        for lo in range(0, x.shape[0], 4096):      # even-odd test, in slices to bound memory
+            xx, yy = x[lo:lo + 4096], y[lo:lo + 4096]
+            cross = (ay > yy) != (by > yy)
+            xs_ = ax + (yy - ay) * (bx - ax) / np.where(by == ay, 1e-12, by - ay)
+            inside[lo:lo + 4096] = ((cross & (xx < xs_)).sum(1) % 2) == 1
+        keep = inside.reshape(f.shape).astype(np.float32)
+        r = abs(float(inset) * (m[0][2] - m[0][0]) / (m[1][2] - m[1][0]))
+        if r > 0:      # shrink: a pixel stays only if everything within r of it is inside
+            keep = (_blur(keep, r) > 0.999).astype(np.float32)
+        f = np.where(keep > 0, f, -1.0)
     f = np.pad(f, 1, constant_values=-1.0)
     loops = _contours(f)
     # grid point (i, j) of the padded field is the center of pixel (rx0 + i - 1, ry0 + j - 1)

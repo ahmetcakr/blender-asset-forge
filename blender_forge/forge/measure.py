@@ -1,6 +1,8 @@
 """Measure models and check them against budgets."""
 
 import bmesh
+import json
+
 import bpy
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
@@ -245,6 +247,8 @@ def stats(objects):
     out['images'] = [{'name': i.name, 'size': list(i.size)} for i in bpy.data.images
                      if i.type == 'IMAGE' and i.size[0] > 0]
     out['floating'] = floating(meshes)
+    out['inflated'] = [dict(p, ratio=_r(p['thickness'] / max(p['width'], 1e-9), 2))
+                       for o in meshes if 'forge_inflated' in o for p in json.loads(o['forge_inflated'])]
     out['dark_metal'] = dark_metal(meshes)
     return out
 
@@ -267,6 +271,8 @@ def check(st, rules):
     bone weights per vertex, default 4, the glTF limit); origin: 'base' (bottom center at 0);
     floating (max groups of parts hanging in the air; builds default to 0, None turns it off);
     dark_metal (max share of metal surface painted too dark to reflect; builds default to 0.05);
+    flat (min thickness : width of every inflate() part; builds default to 0.3: thinner reads as
+    a cutout from the side);
     match (min overlap of the front silhouette with META['reference']; default 0.6 when it is set).
     """
     rules = dict(rules or {})
@@ -304,6 +310,17 @@ def check(st, rules):
                            'color is how much light it reflects, so dark paint renders black. Paint metal '
                            'light (dark steel #8a8f96 or lighter) and let the kind add the shine; a dark '
                            'non-reflective part should be matte instead')
+        res.append(r)
+    infl = st.get('inflated')
+    if rules.get('flat') is not None and infl:
+        worst = min(infl, key=lambda p: p['ratio'])
+        r = {'rule': 'flat', 'ok': worst['ratio'] >= rules['flat'], 'value': worst['ratio'],
+             'limit': f'>= {rules["flat"]} thickness : width of inflated parts'}
+        if not r['ok']:
+            c = worst['center']
+            r['detail'] = (f'the part at ({c[0]:.2f}, {c[1]:.2f}, {c[2]:.2f}) m is {worst["thickness"]:.3f} m thick '
+                           f'and {worst["width"]:.3f} m wide, so from the side it is a plate. Give it more depth '
+                           'and back, or set budget["flat"] lower for a plaque or a relief')
         res.append(r)
     if rules.get('origin') == 'base' and 'bounds' in st:
         lo, hi = st['bounds']['min'], st['bounds']['max']
