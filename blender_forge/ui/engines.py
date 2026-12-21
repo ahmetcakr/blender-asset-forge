@@ -124,24 +124,19 @@ def run_claude_code(project, text, acct, on_progress, job):
     if not exe:
         raise EngineError('Claude Code CLI not found. ' + accounts.INSTALL['claude'] + ' (Accounts)')
     _forge_wrapper(project)
+    _write_instructions(project, SYSTEM_FILE)
     session = project.meta.get('session')
-    cmd = [exe, '-p', text, '--output-format', 'stream-json', '--verbose',
-           '--permission-mode', 'acceptEdits',
-           '--append-system-prompt', prompt.system_prompt('cli', project.reference())]
+    # The prompt goes in on stdin and the instructions in a file: on Windows an npm-installed CLI is
+    # a .cmd, and cmd.exe cuts an argument at its first line break.
+    cmd = [exe, '-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits',
+           '--append-system-prompt-file', project.path(SYSTEM_FILE)]
     if acct.model:
         cmd += ['--model', acct.model]
     if session:
         cmd += ['--resume', session]
     cmd += ['--allowedTools', 'Read', 'Write', 'Edit', 'Bash(./forge:*)']
-    proc = subprocess.Popen(cmd, cwd=project.dir, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace')
-    job.proc = proc
     final, failed = None, None
-    for line in proc.stdout:
-        try:
-            ev = json.loads(line)
-        except ValueError:
-            continue
+    for ev in _stream(cmd, project, job, stdin_text=text):
         kind = ev.get('type')
         if kind == 'system' and ev.get('subtype') == 'init' and ev.get('session_id'):
             project.update(session=ev['session_id'])
@@ -158,13 +153,10 @@ def run_claude_code(project, text, acct, on_progress, job):
                 failed = ev.get('result') or ev.get('subtype') or 'Claude Code stopped with an error'
             else:
                 final = ev.get('result') or ''
-    proc.wait()
-    job.proc = None
     if job.cancelled:
         raise Cancelled()
-    if failed or proc.returncode != 0:
-        err = proc.stderr.read()[-2000:] if proc.stderr else ''
-        raise EngineError(failed or f'Claude Code exited with code {proc.returncode}: {err.strip()}')
+    if failed or job.returncode != 0:
+        raise EngineError(failed or _cli_error('Claude Code', job))
     return final or ''
 
 
@@ -519,19 +511,31 @@ def run_openai(project, text, acct, on_progress, job, blender=None, post=None):
 AGY_PERMISSIONS = {'allow': ['command(./forge)'], 'deny': ['read_url(*)', 'execute_url(*)', 'mcp(*)']}
 
 
+SYSTEM_FILE = '.forge-instructions.md'   # Claude Code's added system prompt
+
+
 def _write_instructions(project, filename):
     with open(project.path(filename), 'w', encoding='utf-8') as fh:
         fh.write(prompt.system_prompt('cli', project.reference()))
 
 
-def _stream(cmd, project, job, env=None):
-    """Run a CLI that prints JSON lines; yields the parsed events."""
-    proc = subprocess.Popen(cmd, cwd=project.dir, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace', env=env)
+def _stream(cmd, project, job, env=None, stdin_text=None):
+    """Run a CLI that prints JSON lines; yields the parsed events. stdin_text is written to its stdin."""
+    proc = subprocess.Popen(cmd, cwd=project.dir, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            stdin=subprocess.DEVNULL if stdin_text is None else subprocess.PIPE,
+                            text=True, encoding='utf-8', errors='replace', env=env)
     job.proc = proc
     err = []
     reader = threading.Thread(target=lambda: err.extend(proc.stderr), daemon=True)
     reader.start()
+    if stdin_text is not None:
+        def feed():
+            try:
+                proc.stdin.write(stdin_text)
+                proc.stdin.close()
+            except OSError:   # it exited before reading
+                pass
+        threading.Thread(target=feed, daemon=True).start()
     try:
         for line in proc.stdout:
             try:
@@ -629,9 +633,9 @@ def run_codex_cli(project, text, acct, on_progress, job):
         cmd += ['--model', acct.model]
     if not thread and project.reference():
         cmd.append('--image=' + project.path(project.reference()))
-    cmd += ['--', text]
+    cmd.append('-')   # the prompt comes on stdin (see run_claude_code)
     said, failed = '', None
-    for ev in _stream(cmd, project, job):
+    for ev in _stream(cmd, project, job, stdin_text=text):
         kind = ev.get('type')
         item = ev.get('item') or {}
         if kind == 'thread.started' and ev.get('thread_id'):

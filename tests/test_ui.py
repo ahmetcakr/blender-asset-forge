@@ -286,6 +286,7 @@ class ServerTest(unittest.TestCase):
         codex = fake_cli("""
             import json, sys
             open('codex_argv.json', 'w').write(json.dumps(sys.argv[1:]))
+            open('codex_stdin.txt', 'w', encoding='utf-8').write(sys.stdin.read())
             print(json.dumps({'type': 'thread.started', 'thread_id': 'th-1'}))
             print(json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message', 'text': 'Made it taller.'}}))
         """)
@@ -343,7 +344,11 @@ class ServerTest(unittest.TestCase):
         say('Thanks.')
         argv = argv_of('codex_argv.json')
         self.assertNotIn('resume', argv)
-        self.assertIn('Agent: Made it red.', argv[-1])
+        self.assertEqual(argv[-1], '-')   # the prompt came on stdin, whole
+        with open(project.path('codex_stdin.txt'), encoding='utf-8') as fh:
+            text = fh.read()
+        self.assertIn('Agent: Made it red.', text)
+        self.assertTrue(text.endswith('The user now says:\n\nThanks.'), text[-80:])
 
     def test_open_model_file(self):
         glb = os.path.join(tempfile.mkdtemp(), 'cone.glb')
