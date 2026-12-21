@@ -41,7 +41,6 @@ without opening Blender:
   sliver.
 - **build notes**: anything a recipe prints is kept and shown with the checks, in the CLI and the
   web app, so an agent reads its own warnings.
-
 - **render and turntable**: `forge render` makes a studio shot (several models in a row), and
   `forge turntable` a spinning GIF, WebP or MP4 that plays the model's animation.
 
@@ -49,20 +48,28 @@ The same recipe and seed always give the same bytes. Assets live in git as sourc
 `.blend` files someone clicked together.
 
 ```
-$ forge build examples/oil_barrel.py --preview
-built oil_barrel.glb (42.5 KB, seed 0, 1.6 s)
-  oil_barrel               0.59 x 0.58 x 0.88 m           596 tris
-  materials: forge_vertex_color
+$ forge build examples/skull_dagger/recipe.py -o skull_dagger.glb --preview
+built skull_dagger.glb (1857.3 KB, seed 0, 26.06 s)
+  skull_helm_dagger        0.14 x 0.09 x 0.60 m          6340 tris
+  materials: forge_metal.skull_helm_dagger, forge_polished.skull_helm_dagger, forge_vertex_color.skull_helm_dagger
+  images: reference.png 496x1568, reference.png.cut 496x1568, skull_helm_dagger_color 1024x1024, skull_helm_dagger_metallic 1024x1024, skull_helm_dagger_normal 1024x1024, skull_helm_dagger_roughness 1024x1024
 checks:
-  ok   tris       596 (<= 900)
+  ok   tris       6340 (<= 7000)
   ok   weights    0 (<= 4)
-  ok   size.x     0.594 (0.56..0.62 m)
-  ok   size.z     0.884 (0.85..0.92 m)
+  ok   size.z     0.602 (0.57..0.63 m)
+  ok   floating   0 (<= 0 pieces in the air; every part must cut into another or rest on the ground)
+  ok   dark_metal 0.0 (<= 0.05 of the metal surface painted darker than #6c6c6c)
+  ok   flat       0.92 (>= 0.3 thickness : width of inflated parts)
   ok   origin     0.0 (bottom center within 0.01 m of 0)
-preview: oil_barrel.png
+  ok   match      0.926 (>= 0.6 overlap of the front view with the reference picture)
+preview: skull_dagger.png
 ```
 
-![Preview sheet: front and side with a 1.8 m figure, a view from above, two 3/4 views and a close-up](docs/preview_sheet.png)
+The preview sheet is what the agent reads after every build: front and side next to a 1.8 m
+figure, a view from above, two 3/4 views, close-ups of the details the recipe names and, for a
+model made from a picture, the model's outline over the reference and where the two differ.
+
+![Preview sheet: front and side with a 1.8 m figure, a view from above, two 3/4 views, close-ups, and the model's outline over the reference picture](docs/preview_sheet.png)
 
 ## Showcase
 
@@ -81,14 +88,14 @@ below is rendered from the built `.glb` with `forge turntable --engine cycles`.
 One picture in, a game-ready model out: each model below was built from the generated picture on
 its left, then rendered from the front and at 3/4.
 
-![Two skull weapons: each reference picture next to the built model, from the front and at 3/4](docs/from_picture.png)
+![A skull sword and a winged sword: each reference picture next to the built model, from the front and at 3/4](docs/from_picture.png)
 
 - **[Skull sword](examples/skull_sword/recipe.py)** (9,694 tris, match 0.819): the claw guard and
   blade are traced from the picture, the skull is inflated from a drawn outline (its sockets and
   teeth come from the picture's relief), and the picture is baked onto both faces.
-- **[Skull dagger](examples/skull_dagger/recipe.py)** (6,340 tris, match 0.926): the skull shows
-  through the helmet's opening as relief, the helmet spikes are cones, and the arched guard is
-  drawn symmetric.
+- **[Winged sword](examples/winged_sword/recipe.py)** (3,252 tris, match 0.945): blade, wings,
+  langet and pommel star are traced from the picture, one wing is mirrored for the other, the
+  medallion is a ring with amethyst gems, and a gold spiral wraps the purple grip.
 
 ## The web app: from an image to a model
 
