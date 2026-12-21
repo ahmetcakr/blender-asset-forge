@@ -67,8 +67,8 @@ in English.
 - Never call a paid API or a real account in the tests. Command-line agents are tested with small
   fake CLIs that print the same events (see `tests/test_agents.py`), and the API loops with a
   scripted endpoint.
-- All tests must pass before a pull request is merged. If a test cannot run on your system (for
-  example on Windows), say so in the pull request.
+- All tests must pass before a pull request is merged. GitHub Actions runs them for every pull
+  request on Linux, macOS and Windows, so you will see if your change breaks another system.
 
 ## Adding an agent provider
 

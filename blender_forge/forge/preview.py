@@ -21,6 +21,14 @@ from mathutils import Vector
 from .measure import world_bounds
 from .mesh import Mesh
 
+
+def use_eevee(scene):
+    """Render with EEVEE. Blender 4.2 to 4.4 call it BLENDER_EEVEE_NEXT, other versions BLENDER_EEVEE."""
+    try:
+        scene.render.engine = 'BLENDER_EEVEE'
+    except TypeError:
+        scene.render.engine = 'BLENDER_EEVEE_NEXT'
+
 HUMAN_HEIGHT = 1.8
 BACKGROUND = (0.62, 0.64, 0.67)
 
@@ -131,7 +139,7 @@ def _setup_eevee(size):
     """PBR look: a CC0 interior HDRI (bundled with Blender; FORGE_HDRI picks another) lights and reflects, the background
     stays the plain preview grey, and a sun gives shadows. Returns objects to remove after."""
     s = bpy.context.scene
-    s.render.engine = 'BLENDER_EEVEE'
+    use_eevee(s)
     s.render.resolution_x = s.render.resolution_y = size
     s.render.resolution_percentage = 100
     s.render.film_transparent = False

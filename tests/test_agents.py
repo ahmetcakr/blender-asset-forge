@@ -227,6 +227,7 @@ say('result', conversation_id='conv-42', status='SUCCESS', response='Reading the
 FAKE_CODEX = r'''
 import json, sys
 with open('argv.json', 'w') as fh: fh.write(json.dumps(sys.argv[1:]))
+with open('stdin.txt', 'w', encoding='utf-8') as fh: fh.write(sys.stdin.read())
 def say(**e): print(json.dumps(e), flush=True)
 say(type='thread.started', thread_id='th-7')
 say(type='turn.started')
@@ -237,6 +238,20 @@ say(type='item.completed', item={'id': 'i2', 'type': 'file_change', 'changes': [
 say(type='item.completed', item={'id': 'i3', 'type': 'agent_message', 'text': 'Made a cone.'})
 say(type='turn.completed', usage={'input_tokens': 1, 'output_tokens': 1})
 '''
+
+FAKE_CLAUDE = r'''
+import json, sys
+with open('argv.json', 'w') as fh: fh.write(json.dumps(sys.argv[1:]))
+with open('stdin.txt', 'w', encoding='utf-8') as fh: fh.write(sys.stdin.read())
+def say(**e): print(json.dumps(e), flush=True)
+say(type='system', subtype='init', session_id='s-9')
+say(type='assistant', message={'content': [{'type': 'text', 'text': 'Measuring.'},
+    {'type': 'tool_use', 'name': 'Bash', 'input': {'command': './forge build recipe.py -o model.glb'}}]})
+say(type='result', subtype='success', is_error=False, result='Made a cone.', session_id='s-9')
+'''
+
+# A first message as the app sends it: several lines, which cmd.exe would cut at the first one.
+MULTILINE = 'Make a 3D model of the object in the reference image.\n\nThe picture is 64 x 64 px.\n\nUser note: "tall", 50% red'
 
 FAKE_FAIL = r'''
 import sys
@@ -257,13 +272,16 @@ def read_json(path):
 def fake_cli(body):
     d = tempfile.mkdtemp(prefix='forge_cli_')
     path = os.path.join(d, 'agent')
-    with open(path, 'w') as fh:
+    with open(path + ('.py' if os.name == 'nt' else ''), 'w', encoding='utf-8') as fh:
         fh.write(f'#!{sys.executable}\n' + textwrap.dedent(body))
+    if os.name == 'nt':   # like an npm-installed CLI on Windows (codex.cmd): a .cmd that runs the script
+        with open(path + '.cmd', 'w', encoding='utf-8') as fh:
+            fh.write(f'@"{sys.executable}" "{path}.py" %*\r\n')
+        return path + '.cmd'
     os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
     return path
 
 
-@unittest.skipIf(os.name == 'nt', 'fake CLIs are shell scripts')
 class CliRunnerTest(unittest.TestCase):
     def setUp(self):
         fresh_config()
@@ -305,7 +323,7 @@ class CliRunnerTest(unittest.TestCase):
         acct = self.accounts.add({'provider': 'openai', 'method': 'login', 'path': fake_cli(FAKE_CODEX)})
         project = new_project(self.store)
         progress = []
-        out = engines.run(project, 'Make it.', acct, progress.append, FakeJob())
+        out = engines.run(project, MULTILINE, acct, progress.append, FakeJob())
         self.assertEqual(out, 'Made a cone.')
         self.assertEqual(project.meta['codex_thread'], 'th-7')
         self.assertEqual(progress, ['Building the model', 'Writing recipe.py', 'Measuring first.'])
@@ -313,12 +331,33 @@ class CliRunnerTest(unittest.TestCase):
         self.assertEqual(argv[:3], ['exec', '--sandbox', 'workspace-write'])
         self.assertIn('--json', argv)
         self.assertIn('--image=' + project.path('reference.png'), argv)
-        self.assertEqual(argv[-2:], ['--', 'Make it.'])
+        self.assertEqual(argv[-1], '-')   # the prompt comes on stdin, all its lines
+        self.assertEqual(read_text(project.path('stdin.txt')), MULTILINE)
         self.assertIn('blender-forge', read_text(project.path('AGENTS.md')))
         engines.run(project, 'Again.', acct, progress.append, FakeJob())
         argv = read_json(project.path('argv.json'))
         self.assertEqual(argv[3:5], ['resume', 'th-7'])
+        self.assertEqual((argv[-1], read_text(project.path('stdin.txt'))), ('-', 'Again.'))
         self.assertFalse(any(a.startswith('--image') for a in argv))
+
+    def test_claude_code(self):
+        from blender_forge.ui import engines
+        acct = self.accounts.add({'provider': 'anthropic', 'method': 'login', 'path': fake_cli(FAKE_CLAUDE)})
+        project = new_project(self.store)
+        progress = []
+        out = engines.run(project, MULTILINE, acct, progress.append, FakeJob())
+        self.assertEqual(out, 'Made a cone.')
+        self.assertEqual(project.meta['session'], 's-9')
+        self.assertEqual(progress, ['Measuring.', 'Building the model'])
+        argv = read_json(project.path('argv.json'))
+        self.assertNotIn(MULTILINE, argv)
+        self.assertEqual(read_text(project.path('stdin.txt')), MULTILINE)
+        system = argv[argv.index('--append-system-prompt-file') + 1]
+        self.assertIn('blender-forge', read_text(system))
+        self.assertEqual(argv[argv.index('--allowedTools') + 1:], ['Read', 'Write', 'Edit', 'Bash(./forge:*)'])
+        engines.run(project, 'Again.', acct, progress.append, FakeJob())
+        argv = read_json(project.path('argv.json'))
+        self.assertEqual(argv[argv.index('--resume') + 1], 's-9')
 
     def test_cli_failure_says_what_to_do(self):
         from blender_forge.ui import engines

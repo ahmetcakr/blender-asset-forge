@@ -140,7 +140,8 @@ picture's measurements and the build reports instead; expect weaker results from
 The app listens on `127.0.0.1` only. The command-line agents may write files only in the model's
 folder, and `./forge` is the only command they may run (Codex runs in its `workspace-write`
 sandbox). Accounts, including
-API keys, stay on your computer in `~/.config/blender-forge/accounts.json`, readable only by you,
+API keys, stay on your computer in `~/.config/blender-forge/accounts.json` (on Windows
+`%APPDATA%\blender-forge\accounts.json`), readable only by you,
 and keys are never sent back to the page. Everything you make is kept in `./forge-workspace/`.
 
 ## Why not drive Blender live?
@@ -158,8 +159,8 @@ pipeline it has gaps:
 
 ## Install
 
-You need **Blender** (developed and tested with 5.3; 4.2 LTS or newer should work, but has not been
-tested yet) and **Python 3.10+**. blender-forge has no Python dependencies.
+You need **Blender** 4.2 LTS or newer (developed with 5.3; the tests also pass on 4.2 LTS) and
+**Python 3.10+**. blender-forge has no Python dependencies.
 
 ```bash
 pipx install git+https://github.com/ahmetcakr/blender-forge
@@ -246,12 +247,14 @@ python -m unittest discover -s tests -v    # runs the real CLI, Blender and the 
 ```
 
 The command-line agents are tested with small fake CLIs that print the same events, so the tests
-need no account and spend nothing.
+need no account and spend nothing. GitHub Actions runs the whole suite on every pull request: on
+Linux, macOS and Windows with Blender 5.3, and on Linux with Blender 4.2 LTS and Python 3.10.
 
 ## What has been tried
 
-blender-forge is young, and it has been used on one setup so far: **Linux** (Arch based), Blender
-5.3, Python 3.14, in Chrome and Firefox.
+blender-forge is young, and a person has used it on one setup so far: **Linux** (Arch based),
+Blender 5.3, Python 3.14, in Chrome and Firefox. The test suite passes on the other systems below,
+but nobody has used the app on them by hand yet.
 
 | | Status |
 |---|---|
@@ -261,9 +264,9 @@ blender-forge is young, and it has been used on one setup so far: **Linux** (Arc
 | Switching a model to another agent | used for real |
 | Codex CLI (ChatGPT sign-in) | **not tried yet**; only the fake-CLI tests |
 | OpenRouter, Ollama and other OpenAI-compatible servers | **not tried yet**; same code as the APIs above |
-| macOS | **not tried yet** |
-| Windows | **not tried yet**; there is no pseudo-terminal, so sign-in runs over plain pipes and the fake-CLI tests are skipped |
-| Blender 4.2 LTS | **not tried yet** |
+| macOS (Apple silicon) | the test suite passes; **not used by hand yet** |
+| Windows | the test suite passes; **not used by hand yet**. There is no pseudo-terminal, so sign-in runs over plain pipes, and the sign-in test is skipped |
+| Blender 4.2 LTS | the test suite passes (4.2.23, on Linux) |
 
 If you try one of the untried ones, please open an issue and say what happened, even when it just
 worked.
@@ -274,7 +277,7 @@ worked.
 - LOD chains and collision proxies
 - Packs: many models in one `.glb`, with a contact-sheet preview
 - Rigging onto a template skeleton, and simple procedural animation
-- Testing on Blender 4.2 LTS, macOS and Windows, and with Codex CLI
+- Using it by hand on macOS and Windows, and with Codex CLI
 
 ## Contributing
 

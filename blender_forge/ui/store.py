@@ -163,7 +163,10 @@ class Store:
 # ---------------------------------------------------------------- settings
 
 def config_dir():
-    base = os.environ.get('XDG_CONFIG_HOME') or os.path.join(os.path.expanduser('~'), '.config')
-    if os.name == 'nt':
-        base = os.environ.get('APPDATA') or base
+    """$XDG_CONFIG_HOME/blender-forge when set; else %APPDATA%\\blender-forge on Windows and
+    ~/.config/blender-forge elsewhere."""
+    base = os.environ.get('XDG_CONFIG_HOME')
+    if not base:
+        base = (os.environ.get('APPDATA') if os.name == 'nt' else None) \
+            or os.path.join(os.path.expanduser('~'), '.config')
     return os.path.join(base, 'blender-forge')

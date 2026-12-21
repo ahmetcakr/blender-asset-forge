@@ -1,0 +1,72 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }} · Blender ${{ matrix.blender }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        blender: ['5.3.1']
+        python: ['3.12']
+        include:
+          - os: ubuntu-latest      # the oldest Blender we promise to support
+            blender: '4.2.23'
+            python: '3.10'         # and the oldest Python
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Cache Blender
+        uses: actions/cache@v6
+        with:
+          path: ~/blender
+          key: blender-${{ runner.os }}-${{ matrix.blender }}
+
+      - name: Get Blender
+        run: python .github/scripts/get_blender.py ${{ matrix.blender }} ~/blender
+
+      - name: Libraries for Blender (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends xvfb libgl1 libegl1 libgl1-mesa-dri \
+            libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 libsm6
+
+      # The Windows runner has no GPU and no OpenGL past 1.1: Mesa's llvmpipe renders in software.
+      - name: Software OpenGL (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          curl -sfL -o mesa.7z https://github.com/pal1000/mesa-dist-win/releases/download/26.3.2/mesa3d-26.3.2-release-msvc.7z
+          echo "c84f03ab5732298821e9d72c9d459f5301a1f1a98ce9a195f0e5fabfc8056d08  mesa.7z" | sha256sum -c -
+          7z e -y -o"$(dirname "$BLENDER")" mesa.7z x64/opengl32.dll x64/libgallium_wgl.dll
+          echo "GALLIUM_DRIVER=llvmpipe" >> "$GITHUB_ENV"
+
+      - name: Check Blender
+        shell: bash
+        run: |
+          pip install -e .
+          ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} forge doctor
+
+      - name: Run the tests
+        shell: bash
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} python -m unittest discover -s tests -v
