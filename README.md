@@ -249,6 +249,7 @@ python -m unittest discover -s tests -v    # runs the real CLI, Blender and the 
 The command-line agents are tested with small fake CLIs that print the same events, so the tests
 need no account and spend nothing. GitHub Actions runs the whole suite on every pull request: on
 Linux, macOS and Windows with Blender 5.3, and on Linux with Blender 4.2 LTS and Python 3.10.
+Pull requests that only change the docs (`.md` files at the top, `docs/`) skip them.
 
 ## What has been tried
 
