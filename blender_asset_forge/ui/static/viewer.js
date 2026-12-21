@@ -1,5 +1,5 @@
 // 3D viewer: orbit camera, 1 m grid, a 1.8 m figure for scale, wireframe toggle, adjustable lights.
-// glTF is Y-up, so the model stands on y = 0 (blender-forge puts origins at the bottom center).
+// glTF is Y-up, so the model stands on y = 0 (blender-asset-forge puts origins at the bottom center).
 
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';

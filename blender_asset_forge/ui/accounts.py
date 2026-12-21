@@ -3,7 +3,7 @@
 An account is one provider and one way in:
 
   login  the provider's own command-line agent, signed in with the user's account (Claude Code,
-         Gemini CLI, Codex CLI). blender-forge never sees a password or token: it only runs the
+         Gemini CLI, Codex CLI). blender-asset-forge never sees a password or token: it only runs the
          CLI, which keeps its own sign-in.
   api    an API key, billed per use: the Claude API, or any OpenAI-compatible endpoint (Gemini,
          OpenAI, DeepSeek, OpenRouter, a local Ollama...).
@@ -74,7 +74,7 @@ INSTALL = {
     'codex': 'Install it with: npm install -g @openai/codex (or give its path).',
 }
 
-# How to add the optional anthropic package to the environment blender-forge runs in.
+# How to add the optional anthropic package to the environment blender-asset-forge runs in.
 INSTALL_ANTHROPIC = 'pip install anthropic (with pipx: pipx inject blender-asset-forge anthropic)'
 
 FIELDS = ('provider', 'method', 'label', 'model', 'key', 'base_url', 'path', 'effort')

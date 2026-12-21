@@ -350,7 +350,7 @@ def _main(argv=None):
         return 0
 
     if a.cmd == 'skill':
-        dest = os.path.join(os.path.expanduser(a.dest), 'blender-forge')
+        dest = os.path.join(os.path.expanduser(a.dest), 'blender-asset-forge')
         os.makedirs(dest, exist_ok=True)
         for name in ('SKILL.md', 'API.md'):
             shutil.copyfile(os.path.join(HERE, 'skill', name), os.path.join(dest, name))

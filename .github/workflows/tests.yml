@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   # Changes to the docs alone (top-level .md files, docs/, LICENSE, issue and PR templates) skip
-  # the tests. The agents' skill files (blender_forge/skill/*.md) are code here: they run them.
+  # the tests. The agents' skill files (blender_asset_forge/skill/*.md) are code here: they run them.
   changes:
     name: What changed
     runs-on: ubuntu-latest

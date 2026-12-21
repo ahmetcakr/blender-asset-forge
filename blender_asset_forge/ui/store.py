@@ -163,10 +163,19 @@ class Store:
 # ---------------------------------------------------------------- settings
 
 def config_dir():
-    """$XDG_CONFIG_HOME/blender-forge when set; else %APPDATA%\\blender-forge on Windows and
-    ~/.config/blender-forge elsewhere."""
+    """$XDG_CONFIG_HOME/blender-asset-forge when set; else %APPDATA%\\blender-asset-forge on Windows and
+    ~/.config/blender-asset-forge elsewhere. A folder left by 0.2 and earlier, under the old
+    name, is moved here the first time, so saved accounts carry over."""
     base = os.environ.get('XDG_CONFIG_HOME')
     if not base:
         base = (os.environ.get('APPDATA') if os.name == 'nt' else None) \
             or os.path.join(os.path.expanduser('~'), '.config')
-    return os.path.join(base, 'blender-forge')
+    path = os.path.join(base, 'blender-asset-forge')
+    old = os.path.join(base, 'blender-forge')  # the folder's name before 0.3
+    if not os.path.exists(path) and os.path.isdir(old):
+        try:
+            os.rename(old, path)
+        except OSError:
+            if not os.path.exists(path):
+                return old  # could not move it (busy on Windows?): keep using it as it is
+    return path

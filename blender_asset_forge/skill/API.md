@@ -1,4 +1,4 @@
-# blender-forge recipe API
+# blender-asset-forge recipe API
 
 A recipe is a Python file that runs inside Blender. It imports `forge`, may define `META`, and
 defines `build(ctx)`, which returns a Blender object or a list of them.

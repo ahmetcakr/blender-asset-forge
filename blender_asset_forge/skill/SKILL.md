@@ -1,9 +1,9 @@
 ---
-name: blender-forge
+name: blender-asset-forge
 description: Make or change 3D game assets (props, weapons, rocks, furniture, vehicles, low-poly models) as Python recipes built by headless Blender with the `forge` CLI. Also use it to measure, preview or budget-check an existing .glb/.gltf/.fbx/.obj. Use whenever the user asks for a 3D model, a game asset, or "is this model the right size".
 ---
 
-# blender-forge
+# blender-asset-forge
 
 You make 3D assets by writing a **recipe** (a Python file) and building it with headless Blender.
 You never click in Blender, and nothing depends on an open Blender window. The recipe is the

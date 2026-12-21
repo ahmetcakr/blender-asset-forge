@@ -19,7 +19,7 @@ from http.server import ThreadingHTTPServer
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from blender_forge.cli import find_blender  # noqa: E402
+from blender_asset_forge.cli import find_blender  # noqa: E402
 
 try:
     find_blender()
@@ -82,13 +82,13 @@ class FakeJob:
 class ApiEngineTest(unittest.TestCase):
     def setUp(self):
         os.environ['XDG_CONFIG_HOME'] = tempfile.mkdtemp(prefix='forge_cfg_')
-        from blender_forge.ui.accounts import Accounts
-        from blender_forge.ui.store import Store
+        from blender_asset_forge.ui.accounts import Accounts
+        from blender_asset_forge.ui.store import Store
         self.store = Store(tempfile.mkdtemp(prefix='forge_ws_'))
         self.settings = Accounts().get('claude-api')
 
     def test_tool_loop_builds_and_sends_the_preview_back(self):
-        from blender_forge.ui import engines
+        from blender_asset_forge.ui import engines
         project = self.store.create('cone', 'image')
         with open(project.path('reference.png'), 'wb') as fh:
             fh.write(base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='))
@@ -127,7 +127,7 @@ class ApiEngineTest(unittest.TestCase):
             self.assertEqual(len(json.load(fh)), 6)
 
     def test_analyze_measures_the_reference(self):
-        from blender_forge.ui import engines
+        from blender_asset_forge.ui import engines
         project = self.store.create('bar', 'image')
         # 8 x 16 px: a light bar on a transparent background
         import struct
@@ -145,7 +145,7 @@ class ApiEngineTest(unittest.TestCase):
         self.assertTrue(project.detail()['has_bands'])
 
     def test_bad_recipe_returns_an_error_result(self):
-        from blender_forge.ui import engines
+        from blender_asset_forge.ui import engines
         project = self.store.create('bad', 'image')
         client = FakeClient([
             message('tool_use', Block(type='tool_use', id='t1', name='build_recipe',
@@ -160,7 +160,7 @@ class ApiEngineTest(unittest.TestCase):
     def test_forge_wrapper_runs_from_the_project_folder(self):
         # The Claude Code engine builds with ./forge; it must work without our PYTHONPATH.
         import subprocess
-        from blender_forge.ui import engines
+        from blender_asset_forge.ui import engines
         project = self.store.create('w', 'image')
         engines._forge_wrapper(project)
         env = {k: v for k, v in os.environ.items() if k != 'PYTHONPATH'}
@@ -170,7 +170,7 @@ class ApiEngineTest(unittest.TestCase):
         self.assertIn('glTF exporter: ok', p.stdout)
 
     def test_refusal_stops(self):
-        from blender_forge.ui import engines
+        from blender_asset_forge.ui import engines
         project = self.store.create('x', 'image')
         client = FakeClient([message('refusal')])
         with self.assertRaises(engines.EngineError):
@@ -205,7 +205,7 @@ class ServerTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         os.environ['XDG_CONFIG_HOME'] = tempfile.mkdtemp(prefix='forge_cfg_')
-        from blender_forge.ui.server import App, make_handler
+        from blender_asset_forge.ui.server import App, make_handler
         cls.port = free_port()
         cls.app = App(tempfile.mkdtemp(prefix='forge_ws_'))
         cls.httpd = ThreadingHTTPServer(('127.0.0.1', cls.port), make_handler(cls.app, cls.port))
@@ -357,7 +357,7 @@ class ServerTest(unittest.TestCase):
 
     def test_open_model_file(self):
         glb = os.path.join(tempfile.mkdtemp(), 'cone.glb')
-        from blender_forge import cli
+        from blender_asset_forge import cli
         cli.run({'cmd': 'build', 'recipe': CONE, 'out': glb, 'seed': None, 'params': {}})
         with open(glb, 'rb') as fh:
             data = base64.b64encode(fh.read()).decode()
