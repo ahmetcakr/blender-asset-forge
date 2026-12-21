@@ -1,0 +1,62 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }} · Blender ${{ matrix.blender }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        blender: ['5.3.1']
+        python: ['3.12']
+        include:
+          - os: ubuntu-latest      # the oldest Blender we promise to support
+            blender: '4.2.23'
+            python: '3.10'         # and the oldest Python
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Cache Blender
+        uses: actions/cache@v6
+        with:
+          path: ~/blender
+          key: blender-${{ runner.os }}-${{ matrix.blender }}
+
+      - name: Get Blender
+        run: python .github/scripts/get_blender.py ${{ matrix.blender }} ~/blender
+
+      - name: Libraries for Blender (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends xvfb libgl1 libegl1 libgl1-mesa-dri \
+            libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 libsm6
+
+      - name: Check Blender
+        shell: bash
+        run: |
+          pip install -e .
+          ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} forge doctor
+
+      - name: Run the tests
+        shell: bash
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} python -m unittest discover -s tests -v
