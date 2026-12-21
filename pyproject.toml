@@ -24,9 +24,9 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/ahmetcakr/blender-forge"
-Issues = "https://github.com/ahmetcakr/blender-forge/issues"
-Changelog = "https://github.com/ahmetcakr/blender-forge/releases"
+Homepage = "https://github.com/ahmetcakr/blender-asset-forge"
+Issues = "https://github.com/ahmetcakr/blender-asset-forge/issues"
+Changelog = "https://github.com/ahmetcakr/blender-asset-forge/releases"
 
 [project.optional-dependencies]
 api = ["anthropic>=1.0"]

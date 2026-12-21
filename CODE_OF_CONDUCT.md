@@ -1,6 +1,6 @@
 # Code of Conduct
 
-blender-forge is a small project, and we want it to be a friendly place to ask, report and build
+blender-asset-forge is a small project, and we want it to be a friendly place to ask, report and build
 things, for people of every background and level of experience.
 
 ## Expected

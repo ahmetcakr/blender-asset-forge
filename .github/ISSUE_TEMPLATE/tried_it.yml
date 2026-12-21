@@ -1,5 +1,5 @@
 name: Tried it on a new setup
-description: Report how blender-forge worked on a system, Blender version or agent we have not tried.
+description: Report how blender-asset-forge worked on a system, Blender version or agent we have not tried.
 labels: [tried-it]
 body:
   - type: markdown

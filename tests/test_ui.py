@@ -244,7 +244,7 @@ class ServerTest(unittest.TestCase):
     def test_page_and_state(self):
         status, page = self.request('GET', '/')
         self.assertEqual(status, 200)
-        self.assertIn(b'blender-forge', page)
+        self.assertIn(b'blender-asset-forge', page)
         status, state = self.json('GET', '/api/state')
         self.assertEqual(status, 200)
         self.assertTrue({'claude-code', 'claude-api'} <= {a['id'] for a in state['accounts']['accounts']})

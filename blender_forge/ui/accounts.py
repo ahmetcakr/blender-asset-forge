@@ -501,7 +501,7 @@ def http_json(method, url, key='', body=None, timeout=600):
     ValueError (unreachable)."""
     if not url.startswith(('http://', 'https://')):
         raise ValueError(f'Not a web address: {url!r}')
-    headers = {'Content-Type': 'application/json', 'Accept': 'application/json', 'User-Agent': 'blender-forge'}
+    headers = {'Content-Type': 'application/json', 'Accept': 'application/json', 'User-Agent': 'blender-asset-forge'}
     if key:
         headers['Authorization'] = f'Bearer {key}'
     data = json.dumps(body).encode('utf-8') if body is not None else None

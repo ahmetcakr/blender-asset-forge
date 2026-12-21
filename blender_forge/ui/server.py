@@ -181,7 +181,7 @@ def make_handler(app, port):
     allowed_hosts = {f'127.0.0.1:{port}', f'localhost:{port}'}
 
     class Handler(BaseHTTPRequestHandler):
-        server_version = f'blender-forge/{__version__}'
+        server_version = f'blender-asset-forge/{__version__}'
 
         def log_message(self, fmt, *args):  # quiet
             pass
@@ -403,7 +403,7 @@ def serve(workspace, port=5190, blender=None, open_browser=True):
             app.store.get(s['id']).update(status='idle', activity=None)
     httpd = ThreadingHTTPServer(('127.0.0.1', port), make_handler(app, port))
     url = f'http://127.0.0.1:{port}/'
-    print(f'blender-forge UI: {url}  (workspace: {workspace})  Ctrl+C to stop')
+    print(f'blender-asset-forge UI: {url}  (workspace: {workspace})  Ctrl+C to stop')
     if open_browser:
         threading.Timer(0.5, lambda: webbrowser.open(url)).start()
     try:
