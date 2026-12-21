@@ -15,6 +15,7 @@ from mathutils import Vector
 from . import color as _color
 from .mesh import glass as _glass
 from .measure import world_bounds
+from .preview import use_eevee
 
 BACKDROPS = {'dark': '#2b2f36', 'light': '#c9ccd1', 'warm': '#3a312b'}
 
@@ -284,7 +285,7 @@ def render(objects, out, size=1024, frames=0, backdrop='dark', azimuth=-30.0, el
     if engine == 'cycles':
         _cycles(samples)
     else:
-        s.render.engine = 'BLENDER_EEVEE'
+        use_eevee(s)
     s.render.resolution_x, s.render.resolution_y = width or size, size
     s.render.resolution_percentage = 100
     s.render.film_transparent = False
