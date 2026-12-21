@@ -1,6 +1,6 @@
 # Contributing to blender-forge
 
-Thanks for wanting to help. Bug reports, tests on a setup we have not tried (see
+Thanks for wanting to help! Bug reports, tests on a setup we have not tried (see
 [What has been tried](README.md#what-has-been-tried)), new examples and pull requests are all
 welcome. This page says how to work on the code and what a change needs before it is merged.
 
