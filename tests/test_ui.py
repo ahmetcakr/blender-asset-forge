@@ -329,8 +329,13 @@ class ServerTest(unittest.TestCase):
         self.assertIn('takes over from your next message', d['chat'][-1]['text'])
         say('Now make it red.')
         text = prompt_of('agy_argv.json')
-        for part in ('taking over this model from another agent (Codex CLI)', 'User: Make it taller.',
-                     'Agent: Made it taller.', 'recipe.py', 'The user now says:\n\nNow make it red.'):
+        parts = ('taking over this model from another agent (Codex CLI)', 'User: Make it taller.',
+                 'Agent: Made it taller.', 'recipe.py', 'The user now says:\n\nNow make it red.')
+        if os.name == 'nt':
+            # Antigravity gets the prompt as an argument. The real agy is agy.exe, which gets every
+            # line; the fake here is a .cmd, and cmd.exe keeps only the first.
+            parts = parts[:1]
+        for part in parts:
             self.assertIn(part, text)
         self.assertNotIn('codex_thread', project.meta)
         self.assertEqual(project.meta['agy_conversation'], 'c-1')
