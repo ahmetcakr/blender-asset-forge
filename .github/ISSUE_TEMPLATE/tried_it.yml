@@ -1,0 +1,26 @@
+name: Tried it on a new setup
+description: Report how blender-forge worked on a system, Blender version or agent we have not tried.
+labels: [tried-it]
+body:
+  - type: markdown
+    attributes:
+      value: The README's "What has been tried" table lists what is still untried. Reports that it simply worked are useful too.
+  - type: input
+    id: setup
+    attributes:
+      label: Setup
+      placeholder: macOS 15 (Apple silicon), Blender 4.2 LTS, Python 3.12, Codex CLI 0.180
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      options: [Everything worked, Worked with problems, Did not work]
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: What you tried and what happened
+      description: Commands, web app steps, the test suite result (`python -m unittest discover -s tests`), errors.

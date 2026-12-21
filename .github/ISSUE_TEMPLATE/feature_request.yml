@@ -1,0 +1,22 @@
+name: Idea or feature
+description: Suggest something new, or a change to how something works.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you want to do
+      description: The asset, workflow or problem behind the idea. A picture of what you are trying to make helps.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you suggest
+      description: How it could work. A sketch of a recipe call or a command line is welcome.
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Helping
+      options:
+        - label: I would like to make this myself (please agree on the plan here before writing it)
