@@ -18,7 +18,7 @@ import zlib
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from blender_forge.cli import find_blender  # noqa: E402
+from blender_asset_forge.cli import find_blender  # noqa: E402
 
 try:
     find_blender()
@@ -32,7 +32,7 @@ EXAMPLES = sorted(glob.glob(os.path.join(ROOT, 'examples', '*.py')))
 def forge(*args, check=True):
     """Run the CLI; returns (exit code, stdout, stderr)."""
     env = dict(os.environ, PYTHONPATH=ROOT)
-    p = subprocess.run([sys.executable, '-m', 'blender_forge', *args], capture_output=True, text=True,
+    p = subprocess.run([sys.executable, '-m', 'blender_asset_forge', *args], capture_output=True, text=True,
                        env=env, cwd=ROOT)
     if check and p.returncode != 0:
         raise AssertionError(f'forge {" ".join(args)} failed ({p.returncode}):\n{p.stdout}\n{p.stderr}')

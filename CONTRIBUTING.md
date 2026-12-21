@@ -42,12 +42,12 @@ or use the time, the clock or dictionary order of something unordered.
 **Keep the conventions.** Meters, Z up, the front faces -Y, the origin at the bottom center,
 colors as sRGB hex in recipes. See [Conventions](README.md#conventions).
 
-**Agents learn from the skill files.** [blender_forge/skill/](blender_forge/skill/) is what coding
+**Agents learn from the skill files.** [blender_asset_forge/skill/](blender_asset_forge/skill/) is what coding
 agents read to write recipes. If you add or change anything in the recipe API, update
 `skill/API.md` (and `SKILL.md` if the workflow changes) in the same pull request, with a short
 example.
 
-**The web app has no build step.** Plain HTML, CSS and JavaScript in `blender_forge/ui/static/`,
+**The web app has no build step.** Plain HTML, CSS and JavaScript in `blender_asset_forge/ui/static/`,
 with three.js vendored. No npm, no bundler, no framework.
 
 **Keep the web app safe.** It listens on `127.0.0.1` only, refuses other `Host` headers, and needs
@@ -72,9 +72,9 @@ in English.
 
 ## Adding an agent provider
 
-1. Add it to `PROVIDERS` in `blender_forge/ui/accounts.py` (and an install hint to `INSTALL` if it
+1. Add it to `PROVIDERS` in `blender_asset_forge/ui/accounts.py` (and an install hint to `INSTALL` if it
    is a command-line agent, plus its sign-in and status commands).
-2. For a command-line agent, add a runner in `blender_forge/ui/engines.py` that reads its JSON
+2. For a command-line agent, add a runner in `blender_asset_forge/ui/engines.py` that reads its JSON
    events, and add it to `run()`. Let it write only in the model's folder and run only `./forge`.
 3. For an API, prefer the existing OpenAI-compatible loop (`run_openai`) to new code.
 4. Add a fake-CLI or scripted-endpoint test, and a row to the provider table in the README.

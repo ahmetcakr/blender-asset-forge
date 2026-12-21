@@ -1,7 +1,7 @@
-"""blender-forge modeling API, imported by recipes inside Blender: `import forge as f`.
+"""blender-asset-forge modeling API, imported by recipes inside Blender: `import forge as f`.
 
 A recipe is a Python file with an optional META dict and a build(ctx) function that returns a
-Blender object (or a list of them). See blender_forge/skill/API.md for the full reference.
+Blender object (or a list of them). See blender_asset_forge/skill/API.md for the full reference.
 """
 
 from . import color, noise

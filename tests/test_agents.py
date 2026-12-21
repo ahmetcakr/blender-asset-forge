@@ -17,7 +17,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from blender_forge.cli import find_blender  # noqa: E402
+from blender_asset_forge.cli import find_blender  # noqa: E402
 
 try:
     find_blender()
@@ -37,7 +37,7 @@ class FakeJob:
 
 def fresh_config():
     os.environ['XDG_CONFIG_HOME'] = tempfile.mkdtemp(prefix='forge_cfg_')
-    return os.path.join(os.environ['XDG_CONFIG_HOME'], 'blender-forge')
+    return os.path.join(os.environ['XDG_CONFIG_HOME'], 'blender-asset-forge')
 
 
 def new_project(store, reference=True):
@@ -49,13 +49,24 @@ def new_project(store, reference=True):
 
 
 class AccountsTest(unittest.TestCase):
+    def test_settings_folder_from_before_the_rename_moves(self):
+        cfg = fresh_config()
+        old = os.path.join(os.path.dirname(cfg), 'blender-forge')
+        os.makedirs(old)
+        with open(os.path.join(old, 'accounts.json'), 'w') as fh:
+            json.dump({'accounts': [], 'default': None}, fh)
+        from blender_asset_forge.ui.store import config_dir
+        self.assertEqual(config_dir(), cfg)
+        self.assertTrue(os.path.exists(os.path.join(cfg, 'accounts.json')))
+        self.assertFalse(os.path.exists(old))
+
     def test_old_settings_become_accounts(self):
         cfg = fresh_config()
         os.makedirs(cfg)
         with open(os.path.join(cfg, 'settings.json'), 'w') as fh:
             json.dump({'engine': 'api', 'api_key': 'sk-ant-old-12345678', 'api_model': 'claude-x',
                        'effort': 'medium', 'cli_model': 'opus'}, fh)
-        from blender_forge.ui.accounts import Accounts
+        from blender_asset_forge.ui.accounts import Accounts
         acc = Accounts()
         self.assertEqual(acc.default, 'claude-api')
         api = acc.get('claude-api')
@@ -67,7 +78,7 @@ class AccountsTest(unittest.TestCase):
 
     def test_add_edit_and_keys(self):
         fresh_config()
-        from blender_forge.ui.accounts import Accounts
+        from blender_asset_forge.ui.accounts import Accounts
         acc = Accounts()
         g = acc.add({'provider': 'gemini', 'method': 'api', 'key': ' AIza-secret-key ', 'model': 'gemini-x'})
         self.assertEqual(g.key, 'AIza-secret-key')
@@ -119,15 +130,15 @@ class ScriptedEndpoint:
 class OpenAILoopTest(unittest.TestCase):
     def setUp(self):
         fresh_config()
-        from blender_forge.ui.accounts import Accounts
-        from blender_forge.ui.store import Store
+        from blender_asset_forge.ui.accounts import Accounts
+        from blender_asset_forge.ui.store import Store
         self.store = Store(tempfile.mkdtemp(prefix='forge_ws_'))
         self.acct = Accounts().add({'provider': 'deepseek', 'method': 'api', 'key': 'sk-ds-1234', 'model': 'deepseek-flash'})
         with open(CONE, encoding='utf-8') as fh:
             self.code = fh.read()
 
     def test_tool_loop_builds_and_shows_the_preview(self):
-        from blender_forge.ui import engines
+        from blender_asset_forge.ui import engines
         project = new_project(self.store)
         ep = ScriptedEndpoint([
             answer('Looking at it.', [call('c1', 'save_analysis', {'markdown': '# Cone'})]),
@@ -161,7 +172,7 @@ class OpenAILoopTest(unittest.TestCase):
         self.assertGreater(len(msgs), 6)
 
     def test_a_model_without_vision_works_from_text(self):
-        from blender_forge.ui import accounts, engines
+        from blender_asset_forge.ui import accounts, engines
         project = new_project(self.store)
         ep = ScriptedEndpoint([
             accounts.HttpError(400, 'This model does not support image input'),
@@ -178,7 +189,7 @@ class OpenAILoopTest(unittest.TestCase):
         self.assertIn('cannot see pictures', ep.requests[1][2]['messages'][0]['content'])
 
     def test_errors_are_readable(self):
-        from blender_forge.ui import accounts, engines
+        from blender_asset_forge.ui import accounts, engines
         project = new_project(self.store)
         ep = ScriptedEndpoint([accounts.HttpError(401, 'Authentication Fails, Your api key is invalid')])
         with self.assertRaises(engines.EngineError) as cm:
@@ -198,7 +209,7 @@ class OpenAILoopTest(unittest.TestCase):
         self.assertIn('INVALID_JSON', tool['content'])
 
     def test_needs_a_model(self):
-        from blender_forge.ui import engines
+        from blender_asset_forge.ui import engines
         self.acct.model = ''
         with self.assertRaises(engines.EngineError):
             engines.run_openai(new_project(self.store), 'x', self.acct, lambda s: None, FakeJob(), post=ScriptedEndpoint([]))
@@ -285,13 +296,13 @@ def fake_cli(body):
 class CliRunnerTest(unittest.TestCase):
     def setUp(self):
         fresh_config()
-        from blender_forge.ui.accounts import Accounts
-        from blender_forge.ui.store import Store
+        from blender_asset_forge.ui.accounts import Accounts
+        from blender_asset_forge.ui.store import Store
         self.store = Store(tempfile.mkdtemp(prefix='forge_ws_'))
         self.accounts = Accounts()
 
     def test_antigravity_cli(self):
-        from blender_forge.ui import engines
+        from blender_asset_forge.ui import engines
         acct = self.accounts.add({'provider': 'gemini', 'method': 'login', 'path': fake_cli(FAKE_AGY), 'model': 'gemini-x'})
         self.assertEqual(acct.engine, 'antigravity-cli')
         project = new_project(self.store)
@@ -305,7 +316,7 @@ class CliRunnerTest(unittest.TestCase):
         for flag in ('--output-format', 'stream-json', '--mode', 'accept-edits', '--model', 'gemini-x'):
             self.assertIn(flag, argv)
         # Instructions are in the folder; of the commands only ./forge may run.
-        self.assertIn('blender-forge', read_text(project.path('AGENTS.md')))
+        self.assertIn('blender-asset-forge', read_text(project.path('AGENTS.md')))
         perms = json.loads(argv[argv.index('--settings') + 1])['permissions']
         self.assertEqual([r for r in perms['allow'] if r.startswith('command')], ['command(./forge)'])
         # The next turn goes on with the same conversation.
@@ -314,12 +325,12 @@ class CliRunnerTest(unittest.TestCase):
         self.assertEqual(argv[argv.index('--conversation') + 1], 'conv-42')
 
     def test_old_gemini_cli_path_is_dropped(self):
-        from blender_forge.ui.accounts import Account
+        from blender_asset_forge.ui.accounts import Account
         a = Account({'id': 'g', 'provider': 'gemini', 'method': 'login', 'path': '/usr/bin/gemini'})   # saved before
         self.assertEqual((a.cli, a.path), ('agy', ''))
 
     def test_codex_cli(self):
-        from blender_forge.ui import engines
+        from blender_asset_forge.ui import engines
         acct = self.accounts.add({'provider': 'openai', 'method': 'login', 'path': fake_cli(FAKE_CODEX)})
         project = new_project(self.store)
         progress = []
@@ -333,7 +344,7 @@ class CliRunnerTest(unittest.TestCase):
         self.assertIn('--image=' + project.path('reference.png'), argv)
         self.assertEqual(argv[-1], '-')   # the prompt comes on stdin, all its lines
         self.assertEqual(read_text(project.path('stdin.txt')), MULTILINE)
-        self.assertIn('blender-forge', read_text(project.path('AGENTS.md')))
+        self.assertIn('blender-asset-forge', read_text(project.path('AGENTS.md')))
         engines.run(project, 'Again.', acct, progress.append, FakeJob())
         argv = read_json(project.path('argv.json'))
         self.assertEqual(argv[3:5], ['resume', 'th-7'])
@@ -341,7 +352,7 @@ class CliRunnerTest(unittest.TestCase):
         self.assertFalse(any(a.startswith('--image') for a in argv))
 
     def test_claude_code(self):
-        from blender_forge.ui import engines
+        from blender_asset_forge.ui import engines
         acct = self.accounts.add({'provider': 'anthropic', 'method': 'login', 'path': fake_cli(FAKE_CLAUDE)})
         project = new_project(self.store)
         progress = []
@@ -353,14 +364,14 @@ class CliRunnerTest(unittest.TestCase):
         self.assertNotIn(MULTILINE, argv)
         self.assertEqual(read_text(project.path('stdin.txt')), MULTILINE)
         system = argv[argv.index('--append-system-prompt-file') + 1]
-        self.assertIn('blender-forge', read_text(system))
+        self.assertIn('blender-asset-forge', read_text(system))
         self.assertEqual(argv[argv.index('--allowedTools') + 1:], ['Read', 'Write', 'Edit', 'Bash(./forge:*)'])
         engines.run(project, 'Again.', acct, progress.append, FakeJob())
         argv = read_json(project.path('argv.json'))
         self.assertEqual(argv[argv.index('--resume') + 1], 's-9')
 
     def test_cli_failure_says_what_to_do(self):
-        from blender_forge.ui import engines
+        from blender_asset_forge.ui import engines
         acct = self.accounts.add({'provider': 'openai', 'method': 'login', 'path': fake_cli(FAKE_FAIL)})
         with self.assertRaises(engines.EngineError) as cm:
             engines.run(new_project(self.store), 'Make it.', acct, lambda s: None, FakeJob())
@@ -368,7 +379,7 @@ class CliRunnerTest(unittest.TestCase):
         self.assertIn('Sign in from Accounts', str(cm.exception))
 
     def test_missing_cli(self):
-        from blender_forge.ui import accounts, engines
+        from blender_asset_forge.ui import accounts, engines
         acct = self.accounts.add({'provider': 'gemini', 'method': 'login', 'path': '/nonexistent/agy'})
         st = accounts.status(acct)
         self.assertFalse(st['ready'])
@@ -413,7 +424,7 @@ class GoogleSignInTest(unittest.TestCase):
         self.fail(f'timed out: {logins.state(aid)}')
 
     def test_sign_in_from_the_page(self):
-        from blender_forge.ui import accounts
+        from blender_asset_forge.ui import accounts
         acc = accounts.Accounts()
         a = acc.add({'provider': 'gemini', 'method': 'login', 'path': fake_cli(FAKE_AGY_LOGIN)})
         self.assertFalse(accounts.status(a)['signed_in'])

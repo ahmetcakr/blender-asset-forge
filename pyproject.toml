@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "blender-asset-forge"   # on PyPI; "blenderforge" is another project
-version = "0.2.0"
+version = "0.3.0"
 description = "Build, measure, preview and check 3D game assets with headless Blender: made for coding agents."
 readme = "README.md"
 license = "MIT"
@@ -32,12 +32,12 @@ Changelog = "https://github.com/ahmetcakr/blender-asset-forge/releases"
 api = ["anthropic>=1.0"]
 
 [project.scripts]
-forge = "blender_forge.cli:main"
+forge = "blender_asset_forge.cli:main"
 
 [tool.setuptools]
-packages = ["blender_forge", "blender_forge.forge", "blender_forge.ui"]
+packages = ["blender_asset_forge", "blender_asset_forge.forge", "blender_asset_forge.ui"]
 
 [tool.setuptools.package-data]
-blender_forge = ["skill/*.md"]
-"blender_forge.ui" = ["static/*.html", "static/*.js", "static/*.css", "static/vendor/three/LICENSE",
+blender_asset_forge = ["skill/*.md"]
+"blender_asset_forge.ui" = ["static/*.html", "static/*.js", "static/*.css", "static/vendor/three/LICENSE",
                       "static/vendor/three/build/*.js", "static/vendor/three/examples/jsm/*/*.js"]

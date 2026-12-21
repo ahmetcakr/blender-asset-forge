@@ -140,8 +140,8 @@ picture's measurements and the build reports instead; expect weaker results from
 The app listens on `127.0.0.1` only. The command-line agents may write files only in the model's
 folder, and `./forge` is the only command they may run (Codex runs in its `workspace-write`
 sandbox). Accounts, including
-API keys, stay on your computer in `~/.config/blender-forge/accounts.json` (on Windows
-`%APPDATA%\blender-forge\accounts.json`), readable only by you,
+API keys, stay on your computer in `~/.config/blender-asset-forge/accounts.json` (on Windows
+`%APPDATA%\blender-asset-forge\accounts.json`), readable only by you,
 and keys are never sent back to the page. Everything you make is kept in `./forge-workspace/`.
 
 ## Why not drive Blender live?
@@ -203,7 +203,7 @@ The modeling API is small:
 - **Finishing:** `blotches` (rust, moss, soot) and `weather` (worn edges, dirty cavities, ground shadow), baked into vertex colors.
 
 Plain `bpy` works too: return any objects, and their modifiers are applied at export. Full
-reference: [blender_forge/skill/API.md](https://github.com/ahmetcakr/blender-asset-forge/blob/main/blender_forge/skill/API.md).
+reference: [blender_asset_forge/skill/API.md](https://github.com/ahmetcakr/blender-asset-forge/blob/main/blender_asset_forge/skill/API.md).
 
 ## Commands
 
@@ -228,10 +228,10 @@ audit assets from any source. Put `--json` before the command for machine-readab
 
 ## Use it with a coding agent
 
-The skill in [blender_forge/skill/](https://github.com/ahmetcakr/blender-asset-forge/tree/main/blender_forge/skill/) teaches the loop: write a recipe, build
+The skill in [blender_asset_forge/skill/](https://github.com/ahmetcakr/blender-asset-forge/tree/main/blender_asset_forge/skill/) teaches the loop: write a recipe, build
 it, look at the preview, fix it, and repeat.
 
-- **Claude Code:** `forge skill` copies it to `.claude/skills/blender-forge/` in your project;
+- **Claude Code:** `forge skill` copies it to `.claude/skills/blender-asset-forge/` in your project;
   `forge skill ~/.claude/skills` installs it for every project.
 - **Other agents** (Codex, Cursor, ...): `forge skill <folder>`, then point your `AGENTS.md` or
   rules file at the copied `SKILL.md`.

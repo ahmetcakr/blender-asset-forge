@@ -14,6 +14,6 @@
 - [ ] `python -m unittest discover -s tests` passes
 - [ ] New behavior has a test that fails without the change
 - [ ] No new dependencies
-- [ ] README / `blender_forge/skill/` updated if users or agents see a difference
+- [ ] README / `blender_asset_forge/skill/` updated if users or agents see a difference
 
 **System:** <!-- OS, Blender version, Python version -->

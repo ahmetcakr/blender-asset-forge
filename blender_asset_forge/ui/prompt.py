@@ -5,9 +5,9 @@ import os
 SKILL_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'skill')
 
 TASK = """\
-You are working inside blender-forge's web app. The user gave you a reference image (and maybe a
+You are working inside blender-asset-forge's web app. The user gave you a reference image (and maybe a
 note) and watches the result in a 3D viewer. Your job: a game-ready 3D model of the object in the
-image, as a blender-forge recipe.
+image, as a blender-asset-forge recipe.
 
 How to work:
 1. Study the reference and write what you see to analysis.md, before any code. The first message
@@ -115,7 +115,7 @@ def system_prompt(kind, reference=None, vision=True):
     tools = CLI_TOOLS.format(reference=reference or '(none)') if kind == 'cli' else API_TOOLS
     if not vision:
         tools += '\n' + NO_PICTURES
-    return f'{TASK}\n{tools}\n# blender-forge reference\n\n{_skill_docs()}'
+    return f'{TASK}\n{tools}\n# blender-asset-forge reference\n\n{_skill_docs()}'
 
 
 SMALL_SIDE = 300

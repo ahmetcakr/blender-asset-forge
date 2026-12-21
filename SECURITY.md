@@ -16,8 +16,8 @@ These are the promises a report can be about:
 - **The web app is local only.** `forge ui` listens on `127.0.0.1`, refuses requests whose `Host`
   header is not localhost (DNS rebinding), and needs the `X-Forge: 1` header on every request that
   changes something, so other web pages cannot drive it.
-- **Keys stay on your computer.** API keys are stored in `~/.config/blender-forge/accounts.json`
-  (`%APPDATA%\blender-forge\accounts.json` on Windows), readable only by you, and are never sent back to the page or written to logs.
+- **Keys stay on your computer.** API keys are stored in `~/.config/blender-asset-forge/accounts.json`
+  (`%APPDATA%\blender-asset-forge\accounts.json` on Windows), readable only by you, and are never sent back to the page or written to logs.
 - **Sign-ins stay with the provider.** Signing in runs the provider's own command-line agent;
   blender-asset-forge never sees a password or token.
 - **Agents change only the model's folder.** Command-line agents may write files only in the

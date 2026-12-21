@@ -1,4 +1,4 @@
-// blender-forge web app: gallery, new-from-image, open file, chat, recipe editor, info.
+// blender-asset-forge web app: gallery, new-from-image, open file, chat, recipe editor, info.
 
 import { Viewer, LIGHT_DEFAULTS, VIEW_DEFAULTS } from './viewer.js';
 
