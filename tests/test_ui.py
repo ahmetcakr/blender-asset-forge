@@ -82,9 +82,10 @@ class FakeJob:
 class ApiEngineTest(unittest.TestCase):
     def setUp(self):
         os.environ['XDG_CONFIG_HOME'] = tempfile.mkdtemp(prefix='forge_cfg_')
-        from blender_forge.ui.store import Settings, Store
+        from blender_forge.ui.accounts import Accounts
+        from blender_forge.ui.store import Store
         self.store = Store(tempfile.mkdtemp(prefix='forge_ws_'))
-        self.settings = Settings()
+        self.settings = Accounts().get('claude-api')
 
     def test_tool_loop_builds_and_sends_the_preview_back(self):
         from blender_forge.ui import engines
@@ -177,6 +178,17 @@ class ApiEngineTest(unittest.TestCase):
 
 # ---------------------------------------------------------------- the HTTP server
 
+def fake_cli(body):
+    import stat
+    import textwrap
+    d = tempfile.mkdtemp(prefix='forge_cli_')
+    path = os.path.join(d, 'agent')
+    with open(path, 'w') as fh:
+        fh.write(f'#!{sys.executable}\n' + textwrap.dedent(body))
+    os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
+    return path
+
+
 def free_port():
     with socket.socket() as s:
         s.bind(('127.0.0.1', 0))
@@ -230,11 +242,11 @@ class ServerTest(unittest.TestCase):
         self.assertIn(b'blender-forge', page)
         status, state = self.json('GET', '/api/state')
         self.assertEqual(status, 200)
-        self.assertIn('claude_code', state['engines'])
+        self.assertTrue({'claude-code', 'claude-api'} <= {a['id'] for a in state['accounts']['accounts']})
 
     def test_security_checks(self):
         # Changes need the X-Forge header (other web pages cannot send it without CORS).
-        status, _ = self.request('POST', '/api/settings', None, {'Content-Type': 'application/json',
+        status, _ = self.request('POST', '/api/accounts', None, {'Content-Type': 'application/json',
                                                                  'Content-Length': '2'})
         self.assertEqual(status, 403)
         # Only localhost Host headers (DNS rebinding).
@@ -264,6 +276,72 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(d['status'], 'error')
         self.assertIn('ZeroDivisionError', d['chat'][-1]['text'])
 
+    def test_another_agent_goes_on_where_the_last_stopped(self):
+        if os.name == 'nt':
+            self.skipTest('fake CLIs are shell scripts')
+        # Two fake agents that leave the recipe alone, keep their prompt, and answer.
+        codex = fake_cli("""
+            import json, sys
+            open('codex_argv.json', 'w').write(json.dumps(sys.argv[1:]))
+            print(json.dumps({'type': 'thread.started', 'thread_id': 'th-1'}))
+            print(json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message', 'text': 'Made it taller.'}}))
+        """)
+        agy = fake_cli("""
+            import json, sys
+            open('agy_argv.json', 'w').write(json.dumps(sys.argv[1:]))
+            print(json.dumps({'event': 'result', 'result': {'conversation_id': 'c-1', 'status': 'SUCCESS',
+                                                            'response': 'Made it red.'}}))
+        """)
+        a = self.app.accounts.add({'provider': 'openai', 'method': 'login', 'path': codex})
+        b = self.app.accounts.add({'provider': 'gemini', 'method': 'login', 'path': agy})
+        with open(CONE, 'rb') as fh:
+            data = base64.b64encode(fh.read()).decode()
+        _, p = self.json('POST', '/api/projects/open', {'name': 'traffic_cone.py', 'data': data})
+        pid = p['id']
+        self.wait_idle(pid)
+        project = self.app.store.get(pid)
+
+        def say(text):
+            status, d = self.json('POST', f'/api/projects/{pid}/message', {'text': text})
+            self.assertEqual(status, 200, d)
+            d = self.wait_idle(pid)
+            self.assertEqual(d['status'], 'idle', d['chat'][-3:])
+            return d
+
+        def argv_of(name):
+            with open(project.path(name), encoding='utf-8') as fh:
+                return json.load(fh)
+
+        def prompt_of(name):
+            argv = argv_of(name)
+            return argv[argv.index('-p') + 1] if '-p' in argv else argv[-1]
+
+        self.json('POST', f'/api/projects/{pid}/account', {'account': a.id})
+        say('Make it taller.')
+        self.assertEqual(project.meta['codex_thread'], 'th-1')
+        # Switch: told in the chat; the next agent gets the conversation, not the old session.
+        status, d = self.json('POST', f'/api/projects/{pid}/account', {'account': b.id})
+        self.assertEqual((status, d['meta']['account']), (200, b.id))
+        self.assertIn('takes over from your next message', d['chat'][-1]['text'])
+        say('Now make it red.')
+        text = prompt_of('agy_argv.json')
+        for part in ('taking over this model from another agent (Codex CLI)', 'User: Make it taller.',
+                     'Agent: Made it taller.', 'recipe.py', 'The user now says:\n\nNow make it red.'):
+            self.assertIn(part, text)
+        self.assertNotIn('codex_thread', project.meta)
+        self.assertEqual(project.meta['agy_conversation'], 'c-1')
+        # The same agent again: no hand-over, it resumes its own conversation.
+        say('Shorter.')
+        self.assertEqual(prompt_of('agy_argv.json'), 'Shorter.')
+        argv = argv_of('agy_argv.json')
+        self.assertEqual(argv[argv.index('--conversation') + 1], 'c-1')
+        # Back to the first: it starts a new thread and hears what the other agent did.
+        self.json('POST', f'/api/projects/{pid}/account', {'account': a.id})
+        say('Thanks.')
+        argv = argv_of('codex_argv.json')
+        self.assertNotIn('resume', argv)
+        self.assertIn('Agent: Made it red.', argv[-1])
+
     def test_open_model_file(self):
         glb = os.path.join(tempfile.mkdtemp(), 'cone.glb')
         from blender_forge import cli
@@ -280,13 +358,31 @@ class ServerTest(unittest.TestCase):
         status, err = self.json('POST', f'/api/projects/{p["id"]}/message', {'text': 'make it red'})
         self.assertEqual(status, 400)
 
-    def test_settings_never_return_the_key(self):
-        status, state = self.json('POST', '/api/settings', {'api_key': 'sk-ant-test-123456789', 'effort': 'medium'})
-        self.assertEqual(status, 200)
-        self.assertNotIn('api_key', state['settings'])
-        self.assertTrue(state['settings']['api_key_set'])
-        self.assertEqual(state['settings']['api_key_hint'], '…6789')
-        self.assertEqual(state['settings']['effort'], 'medium')
+    def test_accounts_never_return_the_key(self):
+        status, d = self.json('POST', '/api/accounts', {'provider': 'deepseek', 'method': 'api',
+                                                        'key': 'sk-test-123456789', 'model': 'deepseek-flash'})
+        self.assertEqual(status, 200, d)
+        self.assertNotIn('sk-test-123456789', json.dumps(d))
+        acc = next(a for a in d['accounts'] if a['id'] == d['id'])
+        self.assertTrue(acc['key_set'])
+        self.assertEqual(acc['key_hint'], '…6789')
+        self.assertTrue(acc['status']['ready'])
+        _, state = self.json('GET', '/api/state')
+        self.assertNotIn('sk-test-123456789', json.dumps(state))
+        # Saved for the user only, and editable without sending the key again.
+        path = self.app.accounts.path
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        status, d = self.json('POST', f'/api/accounts/{acc["id"]}/update', {'model': 'deepseek-v4-pro'})
+        self.assertEqual(status, 200, d)
+        self.assertEqual(self.app.accounts.get(acc['id']).key, 'sk-test-123456789')
+        status, d = self.json('POST', f'/api/accounts/{acc["id"]}/remove', {})
+        self.assertNotIn(acc['id'], [a['id'] for a in d['accounts']])
+
+    def test_custom_account_needs_an_address(self):
+        status, d = self.json('POST', '/api/accounts', {'provider': 'custom', 'method': 'api'})
+        self.assertEqual(status, 400)
+        status, d = self.json('POST', '/api/accounts', {'provider': 'deepseek', 'method': 'login'})
+        self.assertEqual(status, 400)
 
     def test_rejects_bad_uploads(self):
         status, err = self.json('POST', '/api/projects', {'image': {'name': 'x.gif', 'data': 'AAAA'}})

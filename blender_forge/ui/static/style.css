@@ -151,7 +151,10 @@ code { font-family: ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace; 
 .chat .progress::before { content: "· "; }
 .chat .error { align-self: stretch; max-width: none; background: #2a1a19; border: 1px solid #5a2e2a; color: #f0b7b0;
   padding: 7px 10px; border-radius: var(--radius); font-size: 12px; font-family: ui-monospace, Menlo, Consolas, monospace; }
-.chat-form { display: flex; gap: 8px; padding: 10px 12px 12px; border-top: 1px solid var(--line); align-items: flex-end; }
+.chat-form { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px 12px; border-top: 1px solid var(--line); }
+.chat-bar { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+.chat-bar label { display: flex; gap: 6px; align-items: center; min-width: 0; }
+.chat-bar select { max-width: 240px; padding: 3px 6px; }
 .code { flex: 1; margin: 12px 12px 0; width: auto; font-family: ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace;
   font-size: 12px; line-height: 1.5; tab-size: 4; white-space: pre; resize: none; }
 .info-table { width: 100%; border-collapse: collapse; font-size: 13px; margin-bottom: 14px; }
@@ -200,3 +203,27 @@ legend { color: var(--muted); font-size: 12px; text-transform: uppercase; letter
   .project-head { padding: 8px 10px; gap: 8px; }
   .side { border-left: 0; border-top: 1px solid var(--line); height: 75vh; flex: none; }
 }
+
+/* accounts */
+dialog.wide { width: min(760px, 96vw); }
+.dlg-body { padding: 18px; display: grid; gap: 12px; max-height: 88vh; overflow: auto; }
+.dlg-body p { margin: 0; }
+.row.spread { justify-content: space-between; }
+.acc-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.acc { background: var(--raised); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; display: grid; gap: 6px; }
+.acc .row button { padding: 4px 10px; font-size: 13px; }
+.acc-title { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.login-box { border-top: 1px solid var(--line); padding-top: 6px; display: grid; gap: 4px; }
+.login-box pre { margin: 0; white-space: pre-wrap; word-break: break-all; color: var(--muted); font-family: ui-monospace, Menlo, Consolas, monospace; }
+.login-box a { color: var(--accent); }
+.acc-form { border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; display: grid; gap: 10px; }
+.acc-form h4 { margin: 0; font-size: 14px; }
+.acc-form label { display: grid; gap: 5px; }
+.acc-form a { color: var(--accent); margin-left: 6px; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+@media (max-width: 560px) { .grid2 { grid-template-columns: 1fr; } }
+.login-box .button.primary { justify-self: start; background: var(--accent); border-color: var(--accent);
+  color: var(--accent-ink); font-weight: 600; text-decoration: none; }
+dialog .login-box form.code-row { display: flex; padding: 0; gap: 8px; }
+.code-row input { flex: 1; min-width: 220px; }
+.login-box ol { margin: 0; padding-left: 18px; color: var(--muted); }

@@ -18,8 +18,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
 from .. import __version__, cli
-from . import engines, prompt
-from .store import IMAGE_TYPES, MODEL_TYPES, Settings, Store
+from . import accounts, engines, prompt
+from .store import IMAGE_TYPES, MODEL_TYPES, Store
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static')
 MAX_BODY = 40 * 1024 * 1024
@@ -47,7 +47,8 @@ class Job:
 class App:
     def __init__(self, workspace, blender=None):
         self.store = Store(workspace)
-        self.settings = Settings()
+        self.accounts = accounts.Accounts()
+        self.logins = accounts.Logins()
         self.blender = blender
         self.jobs = {}
         self.lock = threading.Lock()
@@ -91,9 +92,24 @@ class App:
 
         threading.Thread(target=work, daemon=True).start()
 
+    def account_for(self, project):
+        """The project's account (or, for an old project, the one its engine maps to), else the default."""
+        acct = self.accounts.resolve(project.meta.get('account') or project.meta.get('engine') or '') \
+            or self.accounts.get(self.accounts.default)
+        if not acct:
+            raise ValueError('Add an account first (Accounts).')
+        return acct
+
     def agent_turn(self, project, text, first=False):
-        engine = project.meta.get('engine') or self.settings.get('engine')
-        project.update(engine=engine)
+        acct = self.account_for(project)
+        before = project.meta.get('turn_account')     # the account that answered the last turn
+        if before and before != acct.id and not first:
+            # Another agent takes over: it gets the conversation so far, and no engine keeps an
+            # old session that does not know what the other agent did.
+            prev = self.accounts.get(before)
+            engines.forget_sessions(project)
+            text = engines.handoff(project, prev.name if prev else project.meta.get('turn_agent') or before, text)
+        project.update(account=acct.id, engine=acct.engine, agent=acct.name)
 
         def fn(job):
             def progress(line):
@@ -110,14 +126,12 @@ class App:
                         'analysis.png numbers the bands):\n' + measured)
                 if job.cancelled:
                     raise engines.Cancelled()
-            if engine == 'api':
-                answer = engines.run_api(project, message, self.settings, progress, job, self.blender)
-            else:
-                answer = engines.run_claude_code(project, message, self.settings, progress, job)
+            answer = engines.run(project, message, acct, progress, job, self.blender)
             if project.read_recipe() is None:
                 raise engines.EngineError('The agent finished without writing a recipe.')
             # Build once more ourselves: the viewer and stats always match recipe.py.
             engines.build(project, self.blender)
+            project.update(turn_account=acct.id, turn_agent=acct.name)
             project.say('agent', answer or 'Done.')
         self.start(project, 'Generating' if first else 'Updating', fn)
 
@@ -139,15 +153,18 @@ class App:
         self.start(project, 'Opening', fn)
 
     # ------------------------------------------------------------ state
-    def engines_info(self):
-        claude = engines.find_claude(self.settings.get('claude_path'))
-        return {'claude_code': {'found': bool(claude), 'path': claude or ''},
-                'api': {'sdk': engines.api_available(),
-                        'key': bool(self.settings.get('api_key') or os.environ.get('ANTHROPIC_API_KEY'))}}
+    def accounts_info(self, with_status=False):
+        """The accounts for the page; with_status runs each CLI's own sign-in check (slower)."""
+        d = self.accounts.public()
+        if with_status:
+            for a in d['accounts']:
+                a['status'] = accounts.status(self.accounts.get(a['id']))
+                a['login'] = self.logins.state(a['id'])
+        return d
 
     def state(self):
         return {'version': __version__, 'workspace': self.store.root, 'projects': self.store.list(),
-                'settings': self.settings.public(), 'engines': self.engines_info(), 'hdris': self.hdris()}
+                'accounts': self.accounts_info(), 'config': self.accounts.path, 'hdris': self.hdris()}
 
 
 def _decode(data_url):
@@ -223,6 +240,8 @@ def make_handler(app, port):
                 return self.send_file(path)
             if parts == ['api', 'state']:
                 return self.send_json(app.state())
+            if parts == ['api', 'accounts']:
+                return self.send_json(app.accounts_info(with_status=True))
             if len(parts) == 3 and parts[:2] == ['api', 'hdri'] and parts[2].endswith('.exr') and parts[2][:-4] in app.hdris():
                 return self.send_file(os.path.join(app.hdri_dir(), parts[2]), 'image/x-exr')
             if len(parts) >= 3 and parts[:2] == ['api', 'projects']:
@@ -249,9 +268,32 @@ def make_handler(app, port):
                 self.error(HTTPStatus.BAD_REQUEST, str(e) or 'bad request')
 
         def route_post(self, parts, data):
-            if parts == ['api', 'settings']:
-                app.settings.update(data)
-                return self.send_json(app.state())
+            if parts == ['api', 'accounts']:
+                acct = app.accounts.add(data)
+                return self.send_json({'id': acct.id, **app.accounts_info(with_status=True)})
+            if len(parts) == 4 and parts[:2] == ['api', 'accounts']:
+                acct = app.accounts.get(parts[2])
+                if not acct:
+                    return self.error(HTTPStatus.NOT_FOUND, 'no such account')
+                action = parts[3]
+                if action == 'update':
+                    app.accounts.update(acct.id, data)
+                elif action == 'remove':
+                    app.logins.stop(acct.id)
+                    app.accounts.remove(acct.id)
+                elif action == 'default':
+                    app.accounts.set_default(acct.id)
+                elif action == 'login':
+                    st = app.logins.start(acct)
+                    return self.send_json({'login': st, **app.accounts_info(with_status=True)})
+                elif action == 'code':
+                    app.logins.send_code(acct.id, data.get('code'))
+                elif action == 'test':
+                    models = accounts.test(acct)
+                    return self.send_json({'models': models, 'status': accounts.status(acct)})
+                else:
+                    return self.error(HTTPStatus.NOT_FOUND, 'not found')
+                return self.send_json(app.accounts_info(with_status=True))
 
             if parts == ['api', 'projects']:  # new model from an image
                 img = data['image']
@@ -262,11 +304,11 @@ def make_handler(app, port):
                 if len(raw) > MAX_IMAGE:
                     raise ValueError('The image is larger than 5 MB after scaling; please use a smaller one.')
                 name = (data.get('name') or os.path.splitext(img['name'])[0]).strip()[:60] or 'model'
-                engine = data.get('engine') or app.settings.get('engine')
-                if engine not in ('claude-code', 'api'):
-                    raise ValueError('unknown engine')
+                acct = app.accounts.get(data.get('account') or app.accounts.default)
+                if not acct:
+                    raise ValueError('Add an account first (Accounts), or pick one.')
                 project = app.store.create(name, 'image', description=data.get('description', ''),
-                                           engine=engine)
+                                           account=acct.id, engine=acct.engine, agent=acct.name)
                 with open(project.path('reference' + ext), 'wb') as fh:
                     fh.write(raw)
                 note = (data.get('description') or '').strip()
@@ -318,6 +360,22 @@ def make_handler(app, port):
                     project.write_recipe(code)
                     project.say('user', 'Edited the recipe by hand.', 'progress')
                     app.build_job(project)
+                elif action == 'account':   # another agent goes on with this model from the next message
+                    acct = app.accounts.get(data.get('account') or '')
+                    if not acct:
+                        raise ValueError('No such account.')
+                    if project.meta.get('kind') == 'model':
+                        raise ValueError('Opened model files have no agent.')
+                    if project.id in app.jobs:
+                        raise ValueError('Wait until the agent has finished, or stop it.')
+                    if not project.meta.get('turn_account') and project.meta.get('engine'):
+                        old = app.account_for(project)   # a model made before turns were recorded
+                        project.update(turn_account=old.id, turn_agent=old.name)
+                    if acct.id != project.meta.get('account'):
+                        project.update(account=acct.id, engine=acct.engine, agent=acct.name)
+                        if project.meta.get('turn_account') and acct.id != project.meta['turn_account']:
+                            project.say('system', f'{acct.name} takes over from your next message, '
+                                        'with the conversation so far.', 'progress')
                 elif action == 'rename':
                     name = (data.get('name') or '').strip()[:60]
                     if not name:
@@ -355,5 +413,7 @@ def serve(workspace, port=5190, blender=None, open_browser=True):
     finally:
         for job in list(app.jobs.values()):
             job.cancel()
+        for aid in list(app.logins.runs):
+            app.logins.stop(aid)
         httpd.server_close()
         time.sleep(0.1)
