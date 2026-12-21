@@ -14,8 +14,41 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Changes to the docs alone (top-level .md files, docs/, LICENSE, issue and PR templates) skip
+  # the tests. The agents' skill files (blender_forge/skill/*.md) are code here: they run them.
+  changes:
+    name: What changed
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: diff
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ "$EVENT" = workflow_dispatch ] || ! git cat-file -e "${BASE:-none}^{commit}" 2>/dev/null; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files=$(git diff --name-only "$BASE" "$GITHUB_SHA")
+          echo "$files"
+          docs='^([^/]+\.md|docs/.*|LICENSE|\.github/ISSUE_TEMPLATE/.*|\.github/pull_request_template\.md)$'
+          if [ -n "$files" ] && ! grep -qvE "$docs" <<< "$files"; then
+            echo "Only docs changed: the tests are skipped."
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          fi
+
   test:
     name: ${{ matrix.os }} · Blender ${{ matrix.blender }}
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -70,3 +103,18 @@ jobs:
       - name: Run the tests
         shell: bash
         run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} python -m unittest discover -s tests -v
+
+  # The one check the main branch requires: it passes when the tests passed or were skipped.
+  passed:
+    name: Tests passed
+    needs: [changes, test]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - shell: bash
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          TESTS: ${{ needs.test.result }}
+        run: |
+          echo "what changed: $CHANGES, tests: $TESTS"
+          [ "$CHANGES" = success ] && { [ "$TESTS" = success ] || [ "$TESTS" = skipped ]; }
