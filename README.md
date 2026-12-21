@@ -119,16 +119,29 @@ After that:
 - **Open** any `.glb`, `.fbx`, `.obj` or recipe to view and measure it.
 - **Browse** every model you made, and download the `.glb`.
 
-Two engines, chosen in Settings:
+The agent comes from an account you add under **Accounts**: sign in with an account you already
+have, or use an API key. Each new model picks its agent; the default is preselected. You can switch
+a model to another agent at any time (**Agent**, under the chat box): the new one is given the
+conversation so far and the current files, and goes on from there.
 
-| Engine | Needs | Cost |
+| Provider | Sign in with your account | API key (billed per use) |
 |---|---|---|
-| Claude Code CLI (default) | [Claude Code](https://claude.com/claude-code) installed and signed in | your Claude Code plan |
-| Claude API | `pip install 'blender-forge[api]'` and an API key (or `ant auth login`) | billed per use |
+| Claude | [Claude Code](https://claude.com/claude-code) | Claude API: `pip install 'blender-forge[api]'`, a key or `ant auth login` |
+| Gemini | [Antigravity CLI](https://antigravity.google/docs/cli/) (`agy`), Google sign-in | Gemini API key ([AI Studio](https://aistudio.google.com/apikey)) |
+| OpenAI | [Codex CLI](https://github.com/openai/codex) (`npm install -g @openai/codex`), ChatGPT sign-in | OpenAI API key |
+| DeepSeek | | DeepSeek API key |
+| Any OpenAI-compatible endpoint | | address and key (OpenRouter, a local Ollama with no key, ...) |
 
-The app listens on `127.0.0.1` only. The Claude Code engine may only read and write files in the
-model's folder and run `./forge`. Settings, including an API key, stay on your computer in
-`~/.config/blender-forge/settings.json`. Everything you make is kept in `./forge-workspace/`.
+Signing in runs the provider's own command-line agent, which keeps its own sign-in: blender-forge
+never sees a password or token. **Test** on an API account lists its models to pick from. A model
+that cannot read pictures (some DeepSeek models) is noticed on the first request and works from the
+picture's measurements and the build reports instead; expect weaker results from it.
+
+The app listens on `127.0.0.1` only. The command-line agents may write files only in the model's
+folder, and `./forge` is the only command they may run (Codex runs in its `workspace-write`
+sandbox). Accounts, including
+API keys, stay on your computer in `~/.config/blender-forge/accounts.json`, readable only by you,
+and keys are never sent back to the page. Everything you make is kept in `./forge-workspace/`.
 
 ## Why not drive Blender live?
 
@@ -229,8 +242,31 @@ it, look at the preview, fix it, and repeat.
 ## Tests
 
 ```bash
-python -m unittest discover -s tests -v    # runs the real CLI, Blender and the web server; ~8 min
+python -m unittest discover -s tests -v    # runs the real CLI, Blender and the web server; ~4 min
 ```
+
+The command-line agents are tested with small fake CLIs that print the same events, so the tests
+need no account and spend nothing.
+
+## What has been tried
+
+blender-forge is young, and it has been used on one setup so far: **Linux** (Arch based), Blender
+5.3, Python 3.14, in Chrome and Firefox.
+
+| | Status |
+|---|---|
+| Claude Code (sign-in), Claude API | used for real |
+| Antigravity CLI (Google sign-in) | used for real; note that the free plan's weekly quota runs out fast |
+| Gemini, OpenAI and DeepSeek APIs | used for real |
+| Switching a model to another agent | used for real |
+| Codex CLI (ChatGPT sign-in) | **not tried yet**; only the fake-CLI tests |
+| OpenRouter, Ollama and other OpenAI-compatible servers | **not tried yet**; same code as the APIs above |
+| macOS | **not tried yet** |
+| Windows | **not tried yet**; there is no pseudo-terminal, so sign-in runs over plain pipes and the fake-CLI tests are skipped |
+| Blender 4.2 LTS | **not tried yet** |
+
+If you try one of the untried ones, please open an issue and say what happened, even when it just
+worked.
 
 ## Roadmap
 
@@ -238,7 +274,12 @@ python -m unittest discover -s tests -v    # runs the real CLI, Blender and the 
 - LOD chains and collision proxies
 - Packs: many models in one `.glb`, with a contact-sheet preview
 - Rigging onto a template skeleton, and simple procedural animation
-- Testing on Blender 4.2 LTS, macOS and Windows
+- Testing on Blender 4.2 LTS, macOS and Windows, and with Codex CLI
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md)
+first, and report security problems privately as [SECURITY.md](SECURITY.md) describes.
 
 ## License
 

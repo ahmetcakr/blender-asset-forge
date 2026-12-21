@@ -146,7 +146,8 @@ function renderProject(first = false) {
     const bad = checks.filter((c) => !c.ok).length;
     chip(bad ? `${bad} check${bad > 1 ? 's' : ''} failed` : 'checks ok', bad ? 'bad' : 'ok');
   }
-  if (p.meta.engine) chip(p.meta.engine === 'api' ? 'Claude API' : 'Claude Code');
+  const agent = p.meta.agent || { 'claude-code': 'Claude Code', api: 'Claude API' }[p.meta.engine];
+  if (agent) chip(agent);
 
   // views
   $('#view-tabs [data-view=ref]').hidden = !p.reference;
@@ -177,6 +178,7 @@ function renderProject(first = false) {
   $('#busy-text').textContent = `${p.meta.activity || 'Working'}…`;
   $('#btn-build').disabled = running;
   $('#chat-form button').disabled = running;
+  fillChatAgent(p, running);
 
   // chat
   const isModel = p.kind === 'model';
@@ -336,7 +338,7 @@ function openNew(file) {
   $('#new-hint').hidden = true;
   $('#new-name').value = '';
   $('#new-note').value = '';
-  $('#new-engine').value = state.settings.engine;
+  fillAccountSelect();
   $('#dlg-new').showModal();
   if (file) pickImage(file);
 }
@@ -405,14 +407,12 @@ function showNewError(text) {
 
 async function submitNew() {
   if (!newImage) return showNewError('Choose an image first.');
-  const engine = $('#new-engine').value;
-  const e = state.engines;
-  if (engine === 'claude-code' && !e.claude_code.found) return showNewError('Claude Code CLI not found. Set its path in Settings, or pick the Claude API.');
-  if (engine === 'api' && !e.api.sdk) return showNewError("The Claude API engine needs: pip install 'blender-forge[api]'");
+  const account = $('#new-account').value;
+  if (!account) return showNewError('Add an account first (Accounts).');
   $('#new-go').disabled = true;
   try {
     const p = await api('/api/projects', {
-      image: newImage, name: $('#new-name').value, description: $('#new-note').value, engine,
+      image: newImage, name: $('#new-name').value, description: $('#new-note').value, account,
     });
     $('#dlg-new').close();
     await refreshState();
@@ -445,39 +445,271 @@ function routeDrop(file) {
   else openFile(file);
 }
 
-// ---------------------------------------------------------------- settings
+// ---------------------------------------------------------------- accounts
 
-function openSettings() {
-  const s = state.settings, e = state.engines;
-  for (const r of $$('input[name=engine]')) r.checked = r.value === s.engine;
-  $('#s-claude-path').value = s.claude_path || '';
-  $('#s-cli-model').value = s.cli_model || '';
-  $('#s-api-key').value = '';
-  $('#s-api-key').placeholder = s.api_key_set ? `saved key ${s.api_key_hint}` : 'sk-ant-…';
-  $('#s-api-model').value = s.api_model || 'claude-opus-5-5';
-  $('#s-effort').value = s.effort || 'high';
-  $('#s-cc-status').textContent = e.claude_code.found ? `Found: ${e.claude_code.path}` : 'Not found. Install Claude Code or give its path.';
-  $('#s-api-status').textContent = !e.api.sdk
-    ? "Needs the anthropic package: pip install 'blender-forge[api]'. Billed per use."
-    : e.api.key ? 'Ready. Billed per use on your API account.' : 'No key set. Sign in with `ant auth login`, or paste an API key below. Billed per use.';
-  $('#s-path').textContent = '~/.config/blender-forge/settings.json';
-  $('#dlg-settings').showModal();
+let accounts = null;      // /api/accounts: { default, accounts: [...with status], providers }
+let editing = null;       // the account id being edited, or '' when adding
+let loginPoll = null;
+const modelLists = {};    // account id -> model ids from the last Test
+const codeDrafts = {};    // account id -> a code being typed (kept across refreshes)
+
+// The agent that answers this model's next message; another one goes on from where it stopped.
+function fillChatAgent(p, running) {
+  const sel = $('#chat-agent');
+  const list = (state && state.accounts && state.accounts.accounts) || [];
+  const legacy = { 'claude-code': 'claude-code', api: 'claude-api' }[p.meta.engine];
+  const now = p.meta.account || legacy || (state && state.accounts && state.accounts.default) || '';
+  sel.innerHTML = '';
+  for (const acc of list) {
+    const o = document.createElement('option');
+    o.value = acc.id;
+    o.textContent = `${acc.name}${acc.model ? ` · ${acc.model}` : ''}`;
+    sel.append(o);
+  }
+  if (now && !list.some((a) => a.id === now)) {
+    const o = document.createElement('option');
+    o.value = now; o.textContent = `${p.meta.agent || now} (removed)`; o.disabled = true;
+    sel.append(o);
+  }
+  sel.value = now;
+  sel.disabled = running;
 }
 
-async function saveSettings() {
-  const body = {
-    engine: ($$('input[name=engine]').find((r) => r.checked) || {}).value || 'claude-code',
-    claude_path: $('#s-claude-path').value,
-    cli_model: $('#s-cli-model').value,
-    api_model: $('#s-api-model').value,
-    effort: $('#s-effort').value,
-  };
-  if ($('#s-api-key').value.trim()) body.api_key = $('#s-api-key').value.trim();
+function fillAccountSelect() {
+  const sel = $('#new-account');
+  const a = state.accounts;
+  sel.innerHTML = '';
+  for (const acc of a.accounts) {
+    const o = document.createElement('option');
+    o.value = acc.id;
+    o.textContent = `${acc.name}${acc.model ? ` · ${acc.model}` : ''}`;
+    sel.append(o);
+  }
+  sel.value = a.default;
+  $('#new-hint').hidden = !!a.accounts.length;
+  $('#new-hint').textContent = 'No accounts yet: add one in Accounts.';
+}
+
+async function openAccounts() {
+  $('#acc-path').textContent = state.config || '';
+  $('#acc-form').hidden = true;
+  $('#acc-list').innerHTML = '<li class="muted small">Checking the accounts…</li>';
+  $('#dlg-accounts').showModal();
+  await loadAccounts();
+}
+
+async function loadAccounts(data) {
   try {
-    state = await api('/api/settings', body);
-    toast('Settings saved.');
+    accounts = data || await api('/api/accounts');
   } catch (err) {
     toast(err.message, true);
+    return;
+  }
+  state.accounts = { default: accounts.default, accounts: accounts.accounts, providers: accounts.providers };
+  renderAccounts();
+  const running = accounts.accounts.some((a) => a.login && a.login.running);
+  clearTimeout(loginPoll);
+  if (running && $('#dlg-accounts').open) loginPoll = setTimeout(() => loadAccounts(), 1500);
+}
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function renderAccounts() {
+  const list = $('#acc-list');
+  list.innerHTML = '';
+  if (!accounts.accounts.length) list.append(el('li', 'muted small', 'No accounts yet. Add one to start.'));
+  for (const a of accounts.accounts) {
+    const li = el('li', 'acc');
+    const head = el('div', 'row spread');
+    const title = el('div', 'acc-title');
+    title.append(el('strong', '', a.name));
+    title.append(el('span', 'chip', a.method === 'login' ? 'sign-in' : 'API key'));
+    if (a.id === accounts.default) title.append(el('span', 'chip ok', 'default'));
+    head.append(title);
+    const acts = el('div', 'row');
+    const btn = (text, fn, cls = '') => { const b = el('button', cls, text); b.type = 'button'; b.onclick = fn; acts.append(b); return b; };
+    if (a.id !== accounts.default) btn('Use by default', () => accountAction(a, 'default'));
+    const found = a.status && a.status.path;
+    if (a.method === 'login' && found && !a.status.signed_in && !(a.login && a.login.running)) btn('Sign in', () => accountAction(a, 'login'), 'primary');
+    btn(a.method === 'login' ? 'Check' : 'Test', () => testAccount(a));
+    btn('Edit', () => openAccountForm(a));
+    btn('Remove', () => removeAccount(a), 'ghost');
+    head.append(acts);
+    li.append(head);
+    const st = a.status || {};
+    const line = el('p', `small ${st.ready ? 'check-ok' : 'check-bad'}`, (st.ready ? '● ' : '○ ') + (st.text || ''));
+    li.append(line);
+    const facts = [a.provider_name];
+    if (a.model) facts.push(`model ${a.model}`);
+    else if (a.method === 'api' && a.engine === 'openai') facts.push('no model picked yet: press Test, then Edit');
+    if (a.method === 'api' && a.base_url) facts.push(a.base_url);
+    if (st.path) facts.push(st.path);
+    li.append(el('p', 'muted small', facts.join(' · ')));
+    const lg = a.login || {};
+    const signed = st.signed_in;
+    const failed = !lg.running && lg.code !== undefined && lg.code !== null && lg.code !== 0 && !signed;
+    if (lg.manual || lg.running || failed) {
+      const box = el('div', 'login-box');
+      if (lg.running && lg.url) {
+        const link = el('a', 'button primary', a.provider === 'gemini' ? 'Open the Google sign-in page' : 'Open the sign-in page');
+        link.href = lg.url; link.target = '_blank'; link.rel = 'noopener';
+        box.append(link);
+      }
+      if (lg.running && lg.rejected) {
+        box.append(el('p', 'small check-bad', 'That code was not accepted. The sign-in page link is new now: open it again and paste the new code.'));
+      }
+      if (lg.running && lg.url && lg.asks_code) {
+        const steps = el('ol', 'small');
+        for (const t of ['Open the sign-in page and sign in.', 'Copy the code it shows at the end.', 'Paste it here.']) steps.append(el('li', '', t));
+        box.append(steps);
+      }
+      if (lg.asks_code) {
+        const row = el('form', 'row code-row');
+        const input = el('input');
+        input.type = 'text'; input.placeholder = 'Paste the code shown after signing in'; input.autocomplete = 'off';
+        input.value = codeDrafts[a.id] || '';
+        input.oninput = () => { codeDrafts[a.id] = input.value; };
+        const send = el('button', 'primary', 'Send code');
+        send.type = 'submit';
+        row.onsubmit = (e) => { e.preventDefault(); sendCode(a, input.value); };
+        row.append(input, send);
+        box.append(row);
+      } else if (lg.running) {
+        box.append(el('p', 'muted small', 'Waiting for the sign-in to finish in your browser…'));
+      }
+      if (lg.lines && lg.lines.length && (lg.manual || failed || !lg.url)) box.append(el('pre', 'small', lg.lines.slice(-8).join('\n')));
+      if (failed) box.append(el('p', 'small check-bad', 'The sign-in stopped. Press Sign in to try again.'));
+      li.append(box);
+    }
+    if (modelLists[a.id] && modelLists[a.id].length) {
+      li.append(el('p', 'muted small', `${modelLists[a.id].length} models available. Pick one with Edit.`));
+    }
+    list.append(li);
+  }
+}
+
+async function accountAction(a, action) {
+  try {
+    const data = await api(`/api/accounts/${a.id}/${action}`, {});
+    if (action === 'login' && data.login && data.login.manual) {
+      data.accounts = data.accounts.map((x) => (x.id === a.id ? { ...x, login: { lines: data.login.lines, manual: true } } : x));
+    }
+    await loadAccounts(data);
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function sendCode(a, code) {
+  try {
+    await api(`/api/accounts/${a.id}/code`, { code });
+    delete codeDrafts[a.id];
+    toast('Code sent. Checking…');
+    setTimeout(() => loadAccounts(), 1200);
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function testAccount(a) {
+  try {
+    const r = await api(`/api/accounts/${a.id}/test`, {});
+    if (a.method === 'api') {
+      modelLists[a.id] = r.models;
+      toast(r.models.length ? `Works: ${r.models.length} models.` : 'Works.');
+    } else {
+      toast(r.status.text);
+    }
+    await loadAccounts();
+  } catch (err) {
+    toast(err.message, true);
+    await loadAccounts();
+  }
+}
+
+async function removeAccount(a) {
+  if (!confirm(`Remove "${a.name}"? Its saved key is deleted too. Models made with it stay.`)) return;
+  await accountAction(a, 'remove');
+}
+
+function providerSpec(pid) {
+  return accounts.providers.find((p) => p.id === pid);
+}
+
+function openAccountForm(a) {
+  editing = a ? a.id : '';
+  $('#acc-form-title').textContent = a ? `Edit ${a.name}` : 'Add account';
+  const prov = $('#af-provider');
+  prov.innerHTML = '';
+  for (const p of accounts.providers) {
+    const o = el('option', '', p.name);
+    o.value = p.id;
+    prov.append(o);
+  }
+  prov.value = a ? a.provider : 'gemini';
+  prov.disabled = !!a;
+  $('#af-method').disabled = !!a;
+  $('#af-label').value = a ? a.label : '';
+  $('#af-key').value = '';
+  $('#af-url').value = a ? a.base_url : '';
+  $('#af-model').value = a ? a.model : '';
+  $('#af-effort').value = (a && a.effort) || 'high';
+  $('#af-path').value = a ? a.path : '';
+  $('#af-error').hidden = true;
+  syncAccountForm(a ? a.method : null, a);
+  $('#acc-form').hidden = false;
+  $('#acc-form').scrollIntoView({ block: 'nearest' });
+}
+
+function syncAccountForm(method, a) {
+  const p = providerSpec($('#af-provider').value);
+  const m = $('#af-method');
+  for (const o of m.options) o.disabled = !p.methods[o.value];
+  if (method) m.value = method;
+  if (!p.methods[m.value]) m.value = p.methods.login ? 'login' : 'api';
+  const spec = p.methods[m.value];
+  const isApi = m.value === 'api';
+  for (const e of $$('#acc-form [data-for=api]')) e.hidden = !isApi;
+  for (const e of $$('#acc-form [data-for=login]')) e.hidden = isApi;
+  for (const e of $$('#acc-form [data-for=anthropic]')) e.hidden = !(isApi && p.id === 'anthropic');
+  const custom = p.id === 'custom';
+  $('#af-url').placeholder = spec.base_url || 'http://localhost:11434/v1';
+  $('#af-url-note').textContent = custom ? '(required: the OpenAI-compatible base URL)' : '(empty: the provider\'s own)';
+  $('#af-keys').hidden = !spec.keys_url;
+  $('#af-keys').href = spec.keys_url || '#';
+  const keyNote = a && a.key_set ? `saved key ${a.key_hint}: leave empty to keep it` : spec.env ? `or leave empty to use ${spec.env}` : custom ? 'optional for a local server' : '';
+  $('#af-key').placeholder = keyNote;
+  $('#af-model-note').textContent = isApi
+    ? (p.id === 'anthropic' ? '' : '(save, press Test, then pick from the list)')
+    : "(empty: the agent's own default)";
+  const models = $('#af-models');
+  models.innerHTML = '';
+  for (const id of (a && modelLists[a.id]) || []) { const o = document.createElement('option'); o.value = id; models.append(o); }
+  $('#af-about').textContent = isApi
+    ? (p.id === 'anthropic' ? 'Calls the Claude API. Billed per use on your API account.'
+      : `Calls the ${p.name} API (OpenAI-compatible). Billed per use${custom ? ' if the server bills' : ''}. A model that cannot read pictures works from the measurements instead.`)
+    : `Runs ${spec.label} on this computer with your own ${p.name} sign-in. ${spec.cli === 'agy' ? 'Sign in gives you a Google link here, and a code to paste back.' : 'Sign in opens your browser.'} ${spec.install}`;
+}
+
+async function saveAccount() {
+  const body = {
+    provider: $('#af-provider').value, method: $('#af-method').value, label: $('#af-label').value,
+    model: $('#af-model').value, base_url: $('#af-url').value, path: $('#af-path').value, effort: $('#af-effort').value,
+  };
+  if ($('#af-key').value.trim()) body.key = $('#af-key').value.trim();
+  try {
+    const data = editing ? await api(`/api/accounts/${editing}/update`, body) : await api('/api/accounts', body);
+    $('#acc-form').hidden = true;
+    await loadAccounts(data);
+    toast('Saved.');
+  } catch (err) {
+    $('#af-error').textContent = err.message;
+    $('#af-error').hidden = false;
   }
 }
 
@@ -486,7 +718,14 @@ async function saveSettings() {
 function wire() {
   $('#btn-new').onclick = () => openNew();
   $('#btn-open').onclick = () => $('#file-open').click();
-  $('#btn-settings').onclick = openSettings;
+  $('#btn-accounts').onclick = openAccounts;
+  $('#acc-close').onclick = () => { clearTimeout(loginPoll); $('#dlg-accounts').close(); refreshState(); };
+  $('#acc-add').onclick = () => openAccountForm(null);
+  $('#af-provider').onchange = () => syncAccountForm(null, null);
+  $('#af-method').onchange = () => syncAccountForm($('#af-method').value, null);
+  $('#af-cancel').onclick = () => { $('#acc-form').hidden = true; };
+  $('#acc-form').onsubmit = (e) => { e.preventDefault(); saveAccount(); };
+  $('#dlg-accounts').addEventListener('close', () => { clearTimeout(loginPoll); refreshState(); });
   for (const b of $$('[data-act=new]')) b.onclick = () => openNew();
   for (const b of $$('[data-act=open]')) b.onclick = () => $('#file-open').click();
   $('#file-open').onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) openFile(f); };
@@ -501,7 +740,6 @@ function wire() {
   $('#new-form').onsubmit = (e) => {
     if (e.submitter && e.submitter.value === 'go') { e.preventDefault(); submitNew(); }
   };
-  $('#settings-form').onsubmit = (e) => { if (e.submitter && e.submitter.value === 'save') saveSettings(); };
 
   // drop anywhere
   const stage = document.body;
@@ -551,6 +789,12 @@ function wire() {
       await refreshState();
       schedulePoll();
     } catch (err) { toast(err.message, true); }
+  };
+  $('#chat-agent').onchange = async (e) => {
+    try {
+      current = await api(`/api/projects/${current.id}/account`, { account: e.target.value });
+      renderProject();
+    } catch (err) { toast(err.message, true); renderProject(); }
   };
   $('#chat-input').onkeydown = (e) => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) $('#chat-form').requestSubmit();

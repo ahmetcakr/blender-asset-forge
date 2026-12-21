@@ -1,4 +1,4 @@
-"""Instructions for the agent that turns a reference image into a recipe. Shared by both engines."""
+"""Instructions for the agent that turns a reference image into a recipe. Shared by every engine."""
 
 import os
 
@@ -81,7 +81,8 @@ In this folder:
 - write your analysis to analysis.md, then the recipe to recipe.py
 - build: ./forge build recipe.py -o model.glb --preview preview.png --draft
   (--draft bakes textures small and fast; the app builds the final model in full when you finish)
-- then read preview.png with the Read tool to look at it.
+- then open preview.png (an image) with your file-reading or image-viewing tool to look at it.
+- only ./forge may run as a command; do everything else with your file tools.
 """
 
 API_TOOLS = """\
@@ -89,6 +90,12 @@ You have two tools. save_analysis stores your analysis (step 1) as analysis.md; 
 before the first build, and again only if the user asks you to look again. build_recipe takes the
 complete recipe source, builds it, and returns the build report together with the preview sheet
 image. Send the whole file every time.
+"""
+
+NO_PICTURES = """You cannot see pictures in this session. Work from the measurements of the picture (sizes in
+pixels, colors, symmetry, bands along the axis) and the user's note, and judge each build from its
+report: sizes, triangles, checks and the match score (how well the model's front view covers the
+picture). Say in your summary that you worked without seeing the picture.
 """
 
 
@@ -103,8 +110,11 @@ def _skill_docs():
     return '\n\n'.join(parts)
 
 
-def system_prompt(engine, reference=None):
-    tools = CLI_TOOLS.format(reference=reference or '(none)') if engine == 'claude-code' else API_TOOLS
+def system_prompt(kind, reference=None, vision=True):
+    """kind: 'cli' (an agent working in the project folder) or 'api' (the two-tool loop)."""
+    tools = CLI_TOOLS.format(reference=reference or '(none)') if kind == 'cli' else API_TOOLS
+    if not vision:
+        tools += '\n' + NO_PICTURES
     return f'{TASK}\n{tools}\n# blender-forge reference\n\n{_skill_docs()}'
 
 

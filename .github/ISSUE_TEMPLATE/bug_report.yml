@@ -1,0 +1,49 @@
+name: Bug report
+description: Something does not work as it should.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead. Paste error messages as text.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to reproduce
+      description: The command you ran, or the steps in the web app. Attach the recipe or picture if you can share it.
+      placeholder: |
+        1. forge build examples/traffic_cone.py --preview
+        2. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options: [Linux, macOS, Windows, Other]
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Blender and Python versions
+      placeholder: Blender 5.3, Python 3.12
+    validations:
+      required: true
+  - type: input
+    id: agent
+    attributes:
+      label: Agent (web app only)
+      description: Which account type made the model, if the problem is in the web app.
+      placeholder: Claude Code / Codex CLI / Antigravity CLI / DeepSeek API / ...
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `forge doctor`
+      render: text
+  - type: markdown
+    attributes:
+      value: Never paste API keys, tokens or the contents of `accounts.json`. Security problems go through the Security tab, not here.
