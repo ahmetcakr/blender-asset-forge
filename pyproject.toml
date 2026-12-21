@@ -35,6 +35,7 @@ api = ["anthropic>=1.0"]
 forge = "blender_asset_forge.cli:main"
 
 [tool.setuptools]
+include-package-data = false  # Use only the explicit package-data patterns below.
 packages = ["blender_asset_forge", "blender_asset_forge.forge", "blender_asset_forge.ui"]
 
 [tool.setuptools.package-data]
