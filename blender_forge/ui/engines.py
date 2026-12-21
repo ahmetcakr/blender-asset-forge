@@ -7,7 +7,7 @@ codex-cli:   the Codex CLI, the same way (ChatGPT sign-in, or an OpenAI key it k
              The command-line agents may only read and write files in the project folder and
              run ./forge there.
 anthropic:   the Claude API with the `anthropic` SDK (optional extra: pip install
-             'blender-forge[api]'), with tools that save the analysis and build the recipe.
+             'blender-asset-forge[api]'), with tools that save the analysis and build the recipe.
 openai:      any OpenAI-compatible chat API (Gemini, OpenAI, DeepSeek, OpenRouter, Ollama...),
              with the same two tools, over the standard library. Models that cannot read
              pictures get the measurements and build reports as text.
@@ -215,7 +215,7 @@ def run_api(project, text, acct, on_progress, job, blender=None, client=None):
         anthropic = None
     if client is None:
         if anthropic is None:
-            raise EngineError("The API engine needs the anthropic package: pip install 'blender-forge[api]'")
+            raise EngineError(f'The API engine needs the anthropic package: {accounts.INSTALL_ANTHROPIC}')
         key = acct.api_key()
         # No key in the account: the SDK finds ANTHROPIC_API_KEY or an `ant auth login` profile.
         client = anthropic.Anthropic(api_key=key) if key else anthropic.Anthropic()
@@ -266,7 +266,7 @@ def run_api(project, text, acct, on_progress, job, blender=None, client=None):
             continue
         except TypeError as e:
             raise EngineError(f'Your anthropic package is too old for this request ({e}). '
-                              "Run: pip install -U 'blender-forge[api]'") from e
+                              f'Update it: {accounts.INSTALL_ANTHROPIC.replace("install", "install -U", 1)}') from e
         except api_errors as e:
             if isinstance(e, anthropic.APIStatusError):
                 raise EngineError(f'Claude API error {e.status_code}: {e.message}') from e

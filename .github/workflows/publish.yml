@@ -46,7 +46,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/project/blender-forge/
+      url: https://pypi.org/project/blender-asset-forge/
     permissions:
       id-token: write   # for Trusted Publishing
     steps:

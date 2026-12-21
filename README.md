@@ -126,7 +126,7 @@ conversation so far and the current files, and goes on from there.
 
 | Provider | Sign in with your account | API key (billed per use) |
 |---|---|---|
-| Claude | [Claude Code](https://claude.com/claude-code) | Claude API: `pip install 'blender-forge[api]'`, a key or `ant auth login` |
+| Claude | [Claude Code](https://claude.com/claude-code) | Claude API: `pipx install 'blender-asset-forge[api]'`, a key or `ant auth login` |
 | Gemini | [Antigravity CLI](https://antigravity.google/docs/cli/) (`agy`), Google sign-in | Gemini API key ([AI Studio](https://aistudio.google.com/apikey)) |
 | OpenAI | [Codex CLI](https://github.com/openai/codex) (`npm install -g @openai/codex`), ChatGPT sign-in | OpenAI API key |
 | DeepSeek | | DeepSeek API key |
@@ -163,14 +163,17 @@ You need **Blender** 4.2 LTS or newer (developed with 5.3; the tests also pass o
 **Python 3.10+**. blender-forge has no Python dependencies.
 
 ```bash
-pipx install blender-forge
+pipx install blender-asset-forge
 # with the Claude API engine for the web app:
-pipx install 'blender-forge[api]'
+pipx install 'blender-asset-forge[api]'
 # the latest from main, or from a clone:
 pipx install git+https://github.com/ahmetcakr/blender-forge
 pip install -e '.[api]'
 forge doctor        # finds Blender; set BLENDER=/path/to/blender if it doesn't
 ```
+
+On PyPI the package is called `blender-asset-forge` (`blenderforge` is an unrelated project); the
+command is still `forge`.
 
 ## A recipe
 
