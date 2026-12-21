@@ -48,21 +48,21 @@ The same recipe and seed always give the same bytes. Assets live in git as sourc
 `.blend` files someone clicked together.
 
 ```
-$ forge build examples/skull_dagger/recipe.py -o skull_dagger.glb --preview
-built skull_dagger.glb (1857.3 KB, seed 0, 26.06 s)
-  skull_helm_dagger        0.14 x 0.09 x 0.60 m          6340 tris
-  materials: forge_metal.skull_helm_dagger, forge_polished.skull_helm_dagger, forge_vertex_color.skull_helm_dagger
-  images: reference.png 496x1568, reference.png.cut 496x1568, skull_helm_dagger_color 1024x1024, skull_helm_dagger_metallic 1024x1024, skull_helm_dagger_normal 1024x1024, skull_helm_dagger_roughness 1024x1024
+$ forge build examples/winged_sword/recipe.py -o winged_sword.glb --preview
+built winged_sword.glb (1174.9 KB, seed 0, 18.44 s)
+  winged_amethyst_greatsword 0.54 x 0.08 x 1.50 m          3252 tris
+  materials: forge_metal.winged_amethyst_greatsword, forge_shiny.winged_amethyst_greatsword, forge_vertex_color.winged_amethyst_greatsword
+  images: reference.png 588x1568, reference.png.cut 588x1568, winged_amethyst_greatsword_color 1024x1024, winged_amethyst_greatsword_metallic 1024x1024, winged_amethyst_greatsword_roughness 1024x1024
 checks:
-  ok   tris       6340 (<= 7000)
+  ok   tris       3252 (<= 5000)
   ok   weights    0 (<= 4)
-  ok   size.z     0.602 (0.57..0.63 m)
+  ok   size.z     1.499 (1.45..1.55 m)
+  ok   size.x     0.535 (0.5..0.56 m)
   ok   floating   0 (<= 0 pieces in the air; every part must cut into another or rest on the ground)
   ok   dark_metal 0.0 (<= 0.05 of the metal surface painted darker than #6c6c6c)
-  ok   flat       0.92 (>= 0.3 thickness : width of inflated parts)
   ok   origin     0.0 (bottom center within 0.01 m of 0)
-  ok   match      0.926 (>= 0.6 overlap of the front view with the reference picture)
-preview: skull_dagger.png
+  ok   match      0.945 (>= 0.6 overlap of the front view with the reference picture)
+preview: winged_sword.png
 ```
 
 The preview sheet is what the agent reads after every build: front and side next to a 1.8 m
