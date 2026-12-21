@@ -2,7 +2,7 @@
 
 **Build 3D game assets from Python recipes, with headless Blender, and check them before they ship.**
 
-![Four models built from Python recipes: iron lantern, bearded axe, heraldic shield, treasure chest](docs/hero.png)
+![Four models built from Python recipes: iron lantern, bearded axe, heraldic shield, treasure chest](https://raw.githubusercontent.com/ahmetcakr/blender-forge/main/docs/hero.png)
 
 Coding agents can write the geometry, but they can't see it. blender-forge closes that loop
 without opening Blender:
@@ -69,31 +69,31 @@ The preview sheet is what the agent reads after every build: front and side next
 figure, a view from above, two 3/4 views, close-ups of the details the recipe names and, for a
 model made from a picture, the model's outline over the reference and where the two differ.
 
-![Preview sheet: front and side with a 1.8 m figure, a view from above, two 3/4 views, close-ups, and the model's outline over the reference picture](docs/preview_sheet.png)
+![Preview sheet: front and side with a 1.8 m figure, a view from above, two 3/4 views, close-ups, and the model's outline over the reference picture](https://raw.githubusercontent.com/ahmetcakr/blender-forge/main/docs/preview_sheet.png)
 
 ## Showcase
 
-Each model shows one thing the engine does. The recipes are in [examples/](examples/); every frame
+Each model shows one thing the engine does. The recipes are in [examples/](https://github.com/ahmetcakr/blender-forge/tree/main/examples/); every frame
 below is rendered from the built `.glb` with `forge turntable --engine cycles`.
 
 | | |
 |:-:|:-:|
-| ![Iron lantern](docs/showcase/iron_lantern.gif) | ![Bearded axe](docs/showcase/bearded_axe.gif) |
-| **[Iron lantern](examples/iron_lantern.py)**<br>glass panes, a glowing flame, rust | **[Bearded axe](examples/bearded_axe.py)**<br>`blade()` edge, brushed steel, glowing runes, wood grain |
-| ![Heraldic shield](docs/showcase/heraldic_shield.gif) | ![Treasure chest](docs/showcase/treasure_chest.gif) |
-| **[Heraldic shield](examples/heraldic_shield/recipe.py)**<br>traced from a [reference picture](examples/heraldic_shield/reference.png), match 0.995 | **[Treasure chest](examples/treasure_chest.py)**<br>planks with grain, iron bands, 520 coins |
+| ![Iron lantern](https://raw.githubusercontent.com/ahmetcakr/blender-forge/main/docs/showcase/iron_lantern.gif) | ![Bearded axe](https://raw.githubusercontent.com/ahmetcakr/blender-forge/main/docs/showcase/bearded_axe.gif) |
+| **[Iron lantern](https://github.com/ahmetcakr/blender-forge/blob/main/examples/iron_lantern.py)**<br>glass panes, a glowing flame, rust | **[Bearded axe](https://github.com/ahmetcakr/blender-forge/blob/main/examples/bearded_axe.py)**<br>`blade()` edge, brushed steel, glowing runes, wood grain |
+| ![Heraldic shield](https://raw.githubusercontent.com/ahmetcakr/blender-forge/main/docs/showcase/heraldic_shield.gif) | ![Treasure chest](https://raw.githubusercontent.com/ahmetcakr/blender-forge/main/docs/showcase/treasure_chest.gif) |
+| **[Heraldic shield](https://github.com/ahmetcakr/blender-forge/blob/main/examples/heraldic_shield/recipe.py)**<br>traced from a [reference picture](https://github.com/ahmetcakr/blender-forge/blob/main/examples/heraldic_shield/reference.png), match 0.995 | **[Treasure chest](https://github.com/ahmetcakr/blender-forge/blob/main/examples/treasure_chest.py)**<br>planks with grain, iron bands, 520 coins |
 
 ### From a picture
 
 One picture in, a game-ready model out: each model below was built from the generated picture on
 its left, then rendered from the front and at 3/4.
 
-![A skull sword and a winged sword: each reference picture next to the built model, from the front and at 3/4](docs/from_picture.png)
+![A skull sword and a winged sword: each reference picture next to the built model, from the front and at 3/4](https://raw.githubusercontent.com/ahmetcakr/blender-forge/main/docs/from_picture.png)
 
-- **[Skull sword](examples/skull_sword/recipe.py)** (9,694 tris, match 0.819): the claw guard and
+- **[Skull sword](https://github.com/ahmetcakr/blender-forge/blob/main/examples/skull_sword/recipe.py)** (9,694 tris, match 0.819): the claw guard and
   blade are traced from the picture, the skull is inflated from a drawn outline (its sockets and
   teeth come from the picture's relief), and the picture is baked onto both faces.
-- **[Winged sword](examples/winged_sword/recipe.py)** (3,252 tris, match 0.945): blade, wings,
+- **[Winged sword](https://github.com/ahmetcakr/blender-forge/blob/main/examples/winged_sword/recipe.py)** (3,252 tris, match 0.945): blade, wings,
   langet and pommel star are traced from the picture, one wing is mirrored for the other, the
   medallion is a ring with amethyst gems, and a gold spiral wraps the purple grip.
 
@@ -108,7 +108,7 @@ recipe, builds it, compares the preview with your picture, and fixes it until th
 model then appears in a 3D viewer; the **Figure** button stands a 1.8 m figure next to it for
 scale.
 
-![The web app: the skull sword in the 3D viewer, with its recipe open](docs/ui.png)
+![The web app: the skull sword in the 3D viewer, with its recipe open](https://raw.githubusercontent.com/ahmetcakr/blender-forge/main/docs/ui.png)
 
 After that:
 
@@ -163,10 +163,11 @@ You need **Blender** 4.2 LTS or newer (developed with 5.3; the tests also pass o
 **Python 3.10+**. blender-forge has no Python dependencies.
 
 ```bash
-pipx install git+https://github.com/ahmetcakr/blender-forge
+pipx install blender-forge
 # with the Claude API engine for the web app:
-pipx install 'blender-forge[api] @ git+https://github.com/ahmetcakr/blender-forge'
-# or, from a clone:
+pipx install 'blender-forge[api]'
+# the latest from main, or from a clone:
+pipx install git+https://github.com/ahmetcakr/blender-forge
 pip install -e '.[api]'
 forge doctor        # finds Blender; set BLENDER=/path/to/blender if it doesn't
 ```
@@ -200,7 +201,7 @@ The modeling API is small:
 - **Finishing:** `blotches` (rust, moss, soot) and `weather` (worn edges, dirty cavities, ground shadow), baked into vertex colors.
 
 Plain `bpy` works too: return any objects, and their modifiers are applied at export. Full
-reference: [blender_forge/skill/API.md](blender_forge/skill/API.md).
+reference: [blender_forge/skill/API.md](https://github.com/ahmetcakr/blender-forge/blob/main/blender_forge/skill/API.md).
 
 ## Commands
 
@@ -225,7 +226,7 @@ audit assets from any source. Put `--json` before the command for machine-readab
 
 ## Use it with a coding agent
 
-The skill in [blender_forge/skill/](blender_forge/skill/) teaches the loop: write a recipe, build
+The skill in [blender_forge/skill/](https://github.com/ahmetcakr/blender-forge/tree/main/blender_forge/skill/) teaches the loop: write a recipe, build
 it, look at the preview, fix it, and repeat.
 
 - **Claude Code:** `forge skill` copies it to `.claude/skills/blender-forge/` in your project;
@@ -282,9 +283,9 @@ worked.
 
 ## Contributing
 
-Bug reports, ideas and pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md)
-first, and report security problems privately as [SECURITY.md](SECURITY.md) describes.
+Bug reports, ideas and pull requests are welcome. Please read [CONTRIBUTING.md](https://github.com/ahmetcakr/blender-forge/blob/main/CONTRIBUTING.md)
+first, and report security problems privately as [SECURITY.md](https://github.com/ahmetcakr/blender-forge/blob/main/SECURITY.md) describes.
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Assets you build with it are yours.
+MIT, see [LICENSE](https://github.com/ahmetcakr/blender-forge/blob/main/LICENSE). Assets you build with it are yours.
