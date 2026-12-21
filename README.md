@@ -140,7 +140,8 @@ picture's measurements and the build reports instead; expect weaker results from
 The app listens on `127.0.0.1` only. The command-line agents may write files only in the model's
 folder, and `./forge` is the only command they may run (Codex runs in its `workspace-write`
 sandbox). Accounts, including
-API keys, stay on your computer in `~/.config/blender-forge/accounts.json`, readable only by you,
+API keys, stay on your computer in `~/.config/blender-forge/accounts.json` (on Windows
+`%APPDATA%\blender-forge\accounts.json`), readable only by you,
 and keys are never sent back to the page. Everything you make is kept in `./forge-workspace/`.
 
 ## Why not drive Blender live?

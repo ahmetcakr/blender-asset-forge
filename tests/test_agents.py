@@ -257,13 +257,16 @@ def read_json(path):
 def fake_cli(body):
     d = tempfile.mkdtemp(prefix='forge_cli_')
     path = os.path.join(d, 'agent')
-    with open(path, 'w') as fh:
+    with open(path + ('.py' if os.name == 'nt' else ''), 'w', encoding='utf-8') as fh:
         fh.write(f'#!{sys.executable}\n' + textwrap.dedent(body))
+    if os.name == 'nt':   # like an npm-installed CLI on Windows (codex.cmd): a .cmd that runs the script
+        with open(path + '.cmd', 'w', encoding='utf-8') as fh:
+            fh.write(f'@"{sys.executable}" "{path}.py" %*\r\n')
+        return path + '.cmd'
     os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
     return path
 
 
-@unittest.skipIf(os.name == 'nt', 'fake CLIs are shell scripts')
 class CliRunnerTest(unittest.TestCase):
     def setUp(self):
         fresh_config()

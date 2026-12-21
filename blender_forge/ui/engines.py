@@ -86,13 +86,20 @@ def find_claude(explicit=''):
 
 
 def _forge_wrapper(project):
-    """./forge in the project folder runs this blender-forge with this Python."""
+    """./forge in the project folder runs this blender-forge with this Python: a shell script (also
+    for Git Bash on Windows) and, on Windows, forge.cmd for cmd and PowerShell."""
     root = os.path.dirname(os.path.dirname(os.path.abspath(cli.__file__)))  # folder holding blender_forge/
+    sep = os.pathsep
     path = project.path('forge')
     with open(path, 'w', encoding='utf-8', newline='\n') as fh:
         fh.write('#!/bin/sh\n'
-                 f'PYTHONPATH="{root}${{PYTHONPATH:+:$PYTHONPATH}}" exec "{sys.executable}" -m blender_forge "$@"\n')
+                 f'PYTHONPATH="{root}${{PYTHONPATH:+{sep}$PYTHONPATH}}" exec "{sys.executable}" -m blender_forge "$@"\n')
     os.chmod(path, 0o755)
+    if os.name == 'nt':
+        with open(project.path('forge.cmd'), 'w', encoding='utf-8', newline='\r\n') as fh:
+            fh.write('@echo off\n'
+                     f'set "PYTHONPATH={root};%PYTHONPATH%"\n'
+                     f'"{sys.executable}" -m blender_forge %*\n')
 
 
 def _describe_tool(name, inp):

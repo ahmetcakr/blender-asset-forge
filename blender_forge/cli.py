@@ -102,6 +102,14 @@ def run(args, blender=None, verbose=False):
 
 # ---------------------------------------------------------------- output
 
+def _rel(path):
+    """The path as the user would type it from here; whole on Windows when it is on another drive."""
+    try:
+        return os.path.relpath(path)
+    except ValueError:
+        return path
+
+
 def _fmt_size(s):
     return f'{s["x"]:.2f} x {s["y"]:.2f} x {s["z"]:.2f} m' if s else 'empty'
 
@@ -374,7 +382,7 @@ def _main(argv=None):
         if a.json:
             print(json.dumps(res, indent=2))
             return 0 if all(c['ok'] for c in res['checks']) else 1
-        print(f'built {os.path.relpath(res["out"])} ({res["bytes"] / 1024:.1f} KB, seed {res["seed"]}, '
+        print(f'built {_rel(res["out"])} ({res["bytes"] / 1024:.1f} KB, seed {res["seed"]}, '
               f'{res["seconds"]} s)')
         _print_stats(res['stats'])
         if res.get('notes'):
@@ -383,7 +391,7 @@ def _main(argv=None):
                 print('  ' + ln)
         ok = _print_checks(res['checks'])
         if res.get('preview'):
-            print(f'preview: {os.path.relpath(res["preview"])}')
+            print(f'preview: {_rel(res["preview"])}')
         return 0 if ok else 1
 
     if a.cmd == 'preview':
@@ -415,7 +423,7 @@ def _main(argv=None):
         if a.cmd == 'render':
             args['out'] = out
             res = run(args, a.blender, a.verbose)
-            print(json.dumps(res, indent=2) if a.json else os.path.relpath(res['out']))
+            print(json.dumps(res, indent=2) if a.json else _rel(res['out']))
             return 0
         ext = os.path.splitext(out)[1].lower()
         if ext and ext not in ('.gif', '.webp', '.mp4'):
@@ -442,7 +450,7 @@ def _main(argv=None):
             shutil.rmtree(frames_dir, ignore_errors=True)
             if proc.returncode != 0:
                 raise SystemExit(f'forge: ffmpeg failed: {proc.stderr.strip()[-800:]}')
-        print(os.path.relpath(out))
+        print(_rel(out))
         return 0
 
     if a.cmd == 'ui':
@@ -454,7 +462,7 @@ def _main(argv=None):
         out = a.out or f'{stem(a.input)}.glb'
         args.update(input=os.path.abspath(a.input), out=os.path.abspath(out))
         res = run(args, a.blender, a.verbose)
-        print(json.dumps(res, indent=2) if a.json else os.path.relpath(res['out']))
+        print(json.dumps(res, indent=2) if a.json else _rel(res['out']))
         return 0
 
     if a.cmd == 'inspect':
@@ -463,7 +471,7 @@ def _main(argv=None):
         if a.json:
             print(json.dumps(res, indent=2))
         else:
-            print(os.path.relpath(res['input']))
+            print(_rel(res['input']))
             _print_stats(res['stats'])
         return 0
 
@@ -473,7 +481,7 @@ def _main(argv=None):
         if a.json:
             print(json.dumps(res, indent=2))
             return 0 if all(c['ok'] for c in res['checks']) else 1
-        print(os.path.relpath(res['input']))
+        print(_rel(res['input']))
         _print_stats(res['stats'])
         if not res['checks']:
             print('no rules given (use --tris, --z, ... or META["budget"] in a recipe)')

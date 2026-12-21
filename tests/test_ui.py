@@ -164,7 +164,8 @@ class ApiEngineTest(unittest.TestCase):
         project = self.store.create('w', 'image')
         engines._forge_wrapper(project)
         env = {k: v for k, v in os.environ.items() if k != 'PYTHONPATH'}
-        p = subprocess.run(['./forge', 'doctor'], cwd=project.dir, capture_output=True, text=True, env=env)
+        cmd = [project.path('forge.cmd')] if os.name == 'nt' else ['./forge']
+        p = subprocess.run(cmd + ['doctor'], cwd=project.dir, capture_output=True, text=True, env=env)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn('glTF exporter: ok', p.stdout)
 
@@ -183,8 +184,12 @@ def fake_cli(body):
     import textwrap
     d = tempfile.mkdtemp(prefix='forge_cli_')
     path = os.path.join(d, 'agent')
-    with open(path, 'w') as fh:
+    with open(path + ('.py' if os.name == 'nt' else ''), 'w', encoding='utf-8') as fh:
         fh.write(f'#!{sys.executable}\n' + textwrap.dedent(body))
+    if os.name == 'nt':   # like an npm-installed CLI on Windows (codex.cmd): a .cmd that runs the script
+        with open(path + '.cmd', 'w', encoding='utf-8') as fh:
+            fh.write(f'@"{sys.executable}" "{path}.py" %*\r\n')
+        return path + '.cmd'
     os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
     return path
 
@@ -277,8 +282,6 @@ class ServerTest(unittest.TestCase):
         self.assertIn('ZeroDivisionError', d['chat'][-1]['text'])
 
     def test_another_agent_goes_on_where_the_last_stopped(self):
-        if os.name == 'nt':
-            self.skipTest('fake CLIs are shell scripts')
         # Two fake agents that leave the recipe alone, keep their prompt, and answer.
         codex = fake_cli("""
             import json, sys
@@ -371,7 +374,8 @@ class ServerTest(unittest.TestCase):
         self.assertNotIn('sk-test-123456789', json.dumps(state))
         # Saved for the user only, and editable without sending the key again.
         path = self.app.accounts.path
-        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        if os.name != 'nt':   # Windows keeps it private through the user profile's own permissions
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
         status, d = self.json('POST', f'/api/accounts/{acc["id"]}/update', {'model': 'deepseek-v4-pro'})
         self.assertEqual(status, 200, d)
         self.assertEqual(self.app.accounts.get(acc['id']).key, 'sk-test-123456789')
