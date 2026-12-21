@@ -121,10 +121,50 @@ def background(a):
     return np.median(border, axis=0)
 
 
-def object_mask(a, tolerance=0.12):
+def _border(a):
+    return np.concatenate([a[0, :, :3], a[-1, :, :3], a[:, 0, :3], a[:, -1, :3]])
+
+
+def background_colors(a):
+    """The background's colors read off the border: one for a flat backdrop, two for a checkerboard
+    painted in as fake transparency. None when the picture has real transparency."""
+    if background(a) is None:
+        return None
+    border = _border(a)
+    lum = border @ np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
+    lo, hi = np.percentile(lum, 10), np.percentile(lum, 90)
+    if hi - lo > 0.04:                              # two tones: split them halfway
+        cut = (lo + hi) / 2
+        pair = [np.median(border[lum < cut], axis=0), np.median(border[lum >= cut], axis=0)]
+        # a checkerboard is two close greys; two strong colors are the picture itself running
+        # to the edge, not a backdrop
+        grey = all(float(c.max() - c.min()) < 0.06 for c in pair)
+        if grey and float(np.abs(pair[0] - pair[1]).max()) < 0.25:
+            return pair
+    return [np.median(border, axis=0)]
+
+
+def _bg_distance(px, colors):
+    return np.min([np.linalg.norm(px - c, axis=-1) for c in colors], axis=0) / math.sqrt(3)
+
+
+def background_tolerance(a):
+    """How far from the background color a pixel must be to count as the object. Read off the
+    border's own noise, so a dark blade on a near-black backdrop (or a bright edge on a white
+    one) is not swallowed as background the way a fixed margin swallows it."""
+    colors = background_colors(a)
+    if colors is None:
+        return None
+    noise = float(np.percentile(_bg_distance(_border(a), colors), 99))
+    if noise > 0.05:          # no flat backdrop around the picture: keep the old fixed margin
+        return 0.12
+    return min(0.12, max(0.03, 2.0 * noise + 0.02))
+
+
+def object_mask(a, tolerance=None):
     """1 on the object, 0 on its background. A picture without real transparency is filled in from
     its border along the background color (a flat color, or a checkerboard painted in as fake
-    transparency), so bright spots inside the object stay part of it."""
+    transparency), so dark or bright spots inside the object stay part of it."""
     if background(a) is None:
         return (a[..., 3] >= 0.5).astype(np.float32)
     bg = object_field(a, tolerance) < 0
@@ -143,12 +183,15 @@ def object_mask(a, tolerance=0.12):
     return (~reach).astype(np.float32)
 
 
-def object_field(a, tolerance=0.12):
-    """> 0 where the picture shows the object, < 0 on its background (alpha or a flat border color)."""
-    bg = background(a)
-    if bg is None:
+def object_field(a, tolerance=None):
+    """> 0 where the picture shows the object, < 0 on its background (alpha, or the border's
+    color or checkerboard). tolerance None: read off the background's noise."""
+    colors = background_colors(a)
+    if colors is None:
         return a[..., 3] - 0.5
-    return np.linalg.norm(a[..., :3] - bg, axis=-1) / math.sqrt(3) - tolerance
+    if tolerance is None:
+        tolerance = background_tolerance(a)
+    return _bg_distance(a[..., :3], colors) - tolerance
 
 
 def _field(a, mode, threshold, color, tolerance):
@@ -158,7 +201,7 @@ def _field(a, mode, threshold, color, tolerance):
     if mode == 'alpha':
         return alpha - (0.5 if threshold is None else threshold)
     if mode == 'shape':
-        return object_field(a, 0.12 if tolerance is None else tolerance)
+        return object_field(a, tolerance)
     if mode == 'dark':
         return np.minimum((0.35 if threshold is None else threshold) - lum, seen)
     if mode == 'light':
@@ -169,6 +212,50 @@ def _field(a, mode, threshold, color, tolerance):
         d = np.linalg.norm(rgb - _hex(color), axis=-1) / math.sqrt(3)
         return np.minimum((0.15 if tolerance is None else tolerance) - d, seen)
     raise ValueError(f"trace: mode must be 'shape', 'alpha', 'dark', 'light' or 'color', not {mode!r}")
+
+
+def _close(mask, r):
+    """Binary closing: grow by r px, then shrink by r (8-neighbour steps)."""
+    if r <= 0:
+        return mask
+    m = np.pad(mask, r + 1, constant_values=False)
+
+    def shifted(m):
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                if dy or dx:
+                    yield np.roll(np.roll(m, dy, 0), dx, 1)   # the padding keeps rolls from wrapping
+    for _ in range(r):
+        g = m.copy()
+        for sh in shifted(m):
+            g |= sh
+        m = g
+    for _ in range(r):
+        g = m.copy()
+        for sh in shifted(m):
+            g &= sh
+        m = g
+    return m[r + 1:-(r + 1), r + 1:-(r + 1)]
+
+
+def _hull(pts):
+    """Convex hull of 2D points (monotone chain)."""
+    p = sorted(set((float(x), float(y)) for x, y in pts))
+    if len(p) < 3:
+        return p
+
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    lo, hi = [], []
+    for q in p:
+        while len(lo) >= 2 and cross(lo[-2], lo[-1], q) <= 0:
+            lo.pop()
+        lo.append(q)
+    for q in reversed(p):
+        while len(hi) >= 2 and cross(hi[-2], hi[-1], q) <= 0:
+            hi.pop()
+        hi.append(q)
+    return lo[:-1] + hi[:-1]
 
 
 def _blur(f, r):
@@ -291,7 +378,7 @@ def _inside(pt, loop):
 
 def trace(mode='shape', region=None, pick=None, image=None, px=None, to=None, threshold=None,
           color=None, tolerance=None, blur=0, simplify=1.0, min_area=30, holes=False, within=None,
-          inset=0.0):
+          inset=0.0, close=0):
     """Outlines of shapes in the reference picture, in model coordinates (X, Z in m, as built),
     ready for Mesh.extrude(outline, depth, plane='XZ') or Mesh.blade(outline): the extruded part
     then lies exactly on the projected drawing.
@@ -307,6 +394,9 @@ def trace(mode='shape', region=None, pick=None, image=None, px=None, to=None, th
     px/to/image: the same mapping as Part.project(); default META['reference'].
     within=outline (model coordinates, e.g. another trace) keeps only what lies inside it, inset m
     in from its edge: the skull inside a helmet's outline, never spilling over the cheek guards.
+    close (px) shuts gaps and notches narrower than about twice that: a skull traced by its bone
+    color loses its dark eye sockets, nose and mouth, and without close= the outline is only the
+    bone between them (a sliver that inflates into ridges). Use about a third of an eye's width.
     Returns a list of outlines [(x, z), ...] counter-clockwise, biggest first; with holes=True a
     list of (outline, [hole, ...]) instead.
     """
@@ -324,6 +414,9 @@ def trace(mode='shape', region=None, pick=None, image=None, px=None, to=None, th
             raise ValueError(f'trace: region {region} is outside the {W} x {H} picture')
     f = _field(a, mode, threshold, color, tolerance)
     f = _blur(f, blur)[ry0:ry1, rx0:rx1]
+    if close > 0:
+        solid = _close(f > 0, int(round(close)))
+        f = np.where(solid & (f <= 0), 0.05, f)
     if within is not None:
         poly = np.array([to_pixel(u, z, m) for u, z in within], dtype=np.float64)
         if len(poly) < 3:
@@ -359,6 +452,11 @@ def trace(mode='shape', region=None, pick=None, image=None, px=None, to=None, th
             raise ValueError(f'trace: no outline around pixel {tuple(pick)}; it is not on a {mode!r} shape')
         outers = [min(around, key=lambda lp: abs(_area(lp)))]
     outers.sort(key=lambda lp: -abs(_area(lp)))
+    full = abs(_area(_hull(outers[0])))
+    if full > 0 and abs(_area(outers[0])) / full < 0.5:
+        print(f'trace: the outline ({mode!r}) fills only {abs(_area(outers[0])) / full:.0%} of its convex '
+              'hull: a ragged sliver between dark or light features, not the whole shape? '
+              'Look at it on the picture; close= (px) shuts the gaps.')
 
     def model(lp):
         pts = [to_model(x, y, m) for x, y in _simplify(lp, simplify)]

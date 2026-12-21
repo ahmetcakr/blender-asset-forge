@@ -63,6 +63,8 @@ def report(res):
     for o in res['stats']['objects']:
         s = o['size']
         lines.append(f'- {o["name"]}: {s["x"]:.3f} x {s["y"]:.3f} x {s["z"]:.3f} m, {o["tris"]} tris')
+    for ln in res.get('notes') or []:
+        lines.append(f'- note: {ln}')
     for c in res['checks']:
         lines.append(f'- check {c["rule"]}: {"ok" if c["ok"] else "FAIL"} ({c["value"]}, {c["limit"]})'
                      + (f': {c["detail"]}' if c.get('detail') else ''))

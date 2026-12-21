@@ -377,6 +377,10 @@ def _main(argv=None):
         print(f'built {os.path.relpath(res["out"])} ({res["bytes"] / 1024:.1f} KB, seed {res["seed"]}, '
               f'{res["seconds"]} s)')
         _print_stats(res['stats'])
+        if res.get('notes'):
+            print('notes from the recipe:')
+            for ln in res['notes']:
+                print('  ' + ln)
         ok = _print_checks(res['checks'])
         if res.get('preview'):
             print(f'preview: {os.path.relpath(res["preview"])}')

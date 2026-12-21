@@ -78,6 +78,11 @@ the rest render flat with outlines. Check:
   check the side view. Give the picture's relief to it with `detail=`, then project.
   - One inflate per part, as the analysis lists them: a guard bar and a helmet are two calls with
     their own outline, color and material. One inflate over both melts the bar into the head.
+  - A face or skull is mostly dark holes (eye sockets, nose, open mouth): a `'light'` or
+    `'color'` trace keeps only the bone between them, a sliver that inflates into ridges between
+    the eyes, nose and teeth. Draw its silhouette in picture px (cranium, cheekbones, jaw) or
+    trace with `close=`; the sockets and mouth come from `detail=` and the projected picture.
+    The build notes warn when an outline fills under half its convex hull: look at it.
   - What shows through an opening (a skull's face inside a helmet's face guards, a face in a hood)
     sits BEHIND the outer part: it is no part of its own. It comes from the outer part's
     `detail=` (about 0.0015: more pushes the bright teeth and nose out past the guards) and its
@@ -117,6 +122,10 @@ the rest render flat with outlines. Check:
   from boxes. A front-view picture shows reliefs: keep decorations shallow so the picture fits.
 - A reference with a watermark (text or a logo across it, a checkerboard painted in as fake
   transparency): say so in one line and go on as usual; the marks will show where it is projected.
+- Never lower a check's limit (`budget['match']`, `budget['flat']`) to pass it: a failing check
+  means the model or the picture reading is wrong. Lower `flat` only for a real plaque or relief,
+  and say why in the recipe.
+- Read the build's notes (what build() printed, the engine's warnings) as part of the report.
 - Before modeling from a picture, run `forge analyze` on it and write down every part, top to
   bottom: form, material, ornament with counts, connections, size. Count repeated things.
 - Set the picture-to-model mapping once in `META['reference']`. A detail is either projected, or

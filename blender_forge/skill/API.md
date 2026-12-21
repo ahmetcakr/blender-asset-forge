@@ -298,12 +298,13 @@ blade = m.blade(f.trace('shape', region=((420, 560), (520, 1160)))[0], thickness
 
 | Argument | Meaning |
 |---|---|
-| `mode` | `'shape'` the object against its background (transparent or a flat border color, default); `'alpha'`; `'dark'` darker than `threshold` (0.35); `'light'` lighter than `threshold` (0.65); `'color'` within `tolerance` (0.15) of `color='#rrggbb'` |
+| `mode` | `'shape'` the object against its background (transparent, a flat border color or a painted-in checkerboard; the margin is read off the background's own noise, so a dark blade on a near-black backdrop still counts, default); `'alpha'`; `'dark'` darker than `threshold` (0.35); `'light'` lighter than `threshold` (0.65); `'color'` within `tolerance` (0.15) of `color='#rrggbb'` |
 | `region=((x0, y0), (x1, y1))` | only look inside this pixel box |
 | `pick=(x, y)` | keep only the outline around this pixel: the emblem you point at |
 | `blur`, `simplify`, `min_area` | px: merge speckles first; drop points closer than this to the line (1); drop outlines smaller than this px² (30) |
 | `holes=True` | return `(outline, [hole, ...])` pairs |
 | `within=outline`, `inset=0` | keep only what lies inside another outline (model coordinates, e.g. an earlier trace), `inset` m in from its edge: the mask of a layer that must stay on its part (`trace('color', ..., within=helm_outline, inset=0.004)`) |
+| `close=0` | px: shut gaps and notches narrower than about twice this before outlining (a bone-colored skull minus its dark sockets and mouth); about a third of an eye's width |
 | `px`, `to`, `image` | another mapping than META's |
 
 An emblem framed by a dark line: trace `'light'` with a low threshold (0.25–0.35) and `pick` inside

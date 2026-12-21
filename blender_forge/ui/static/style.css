@@ -14,7 +14,7 @@
   font-size: 14px;
   color-scheme: dark;
 }
-* { box-sizing: border-box; }
+* { box-sizing: border-box; scrollbar-color: #3a4048 transparent; }
 html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text); }
 [hidden] { display: none !important; }
 button, .button, input, select, textarea { font: inherit; color: inherit; }

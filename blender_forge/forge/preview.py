@@ -297,7 +297,8 @@ def match_reference(objects, shift, size=512):
     ys = np.minimum(((np.arange(ry) + 0.5) * H / ry).astype(int), H - 1)
     xs = np.minimum(((np.arange(rx) + 0.5) * W / rx).astype(int), W - 1)
     ref = pic[ys][:, xs]
-    rmask = reference.object_field(ref) > 0
+    # filled in from the border: dark eye sockets or shadows inside the object stay the object
+    rmask = reference.object_mask(ref) > 0.5
     mmask = model[..., 3] > 0.5
     both = (rmask & mmask).sum()
     nm, nr = mmask.sum(), rmask.sum()

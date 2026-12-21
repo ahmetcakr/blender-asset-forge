@@ -80,7 +80,14 @@ def run_recipe(path, seed=None, params=None):
     s = seed if seed is not None else meta.get('seed', 0)
     scene.reset()
     reference.configure(os.path.dirname(os.path.abspath(path)), meta.get('reference'))
-    result = mod.build(Context(name, s, p))
+    # what build() prints (the recipe's own lines, the engine's warnings) goes into the result,
+    # so it reaches whoever reads the build report instead of vanishing in Blender's output
+    import contextlib
+    import io
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(printed):
+        result = mod.build(Context(name, s, p))
+    meta['_notes'] = [ln for ln in printed.getvalue().splitlines() if ln.strip()][:40]
     objs = list(result) if isinstance(result, (list, tuple)) else [result]
     for o in objs:
         if not isinstance(o, bpy.types.Object):
@@ -129,7 +136,7 @@ def cmd_build(a):
     if 'origin' not in rules and meta.get('origin', 'base') == 'base' and len(objs) == 1:
         rules['origin'] = 'base'
     res = {'out': os.path.abspath(a['out']), 'bytes': os.path.getsize(a['out']), 'seed': seed,
-           'stats': st, 'checks': measure.check(st, rules)}
+           'stats': st, 'checks': measure.check(st, rules), 'notes': meta.get('_notes', [])}
     if a.get('preview'):
         preview.layout(objs)
         res['preview'] = preview.render_sheet(scene.with_children(objs), a['preview'], size, a.get('human', True),

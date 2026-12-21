@@ -142,13 +142,15 @@ def glass(m):
 # ---------------------------------------------------------------- parts
 
 def _surface_at(base, pts):
-    """Front and back heights of an inflated part at 2D points of its own plane (0 outside it)."""
+    """Front and back heights of an inflated part at 2D points of its own plane (0 outside it),
+    and which points lie on it."""
     import numpy as np
     co, T = base['co'], base['tris']
     A, B, C = co[T[:, 0]], co[T[:, 1]], co[T[:, 2]]
     det = (B[:, 1] - C[:, 1]) * (A[:, 0] - C[:, 0]) + (C[:, 0] - B[:, 0]) * (A[:, 1] - C[:, 1])
     det = np.where(np.abs(det) < 1e-18, 1e-18, det)
     front, back = np.zeros(len(pts)), np.zeros(len(pts))
+    on = np.zeros(len(pts), dtype=bool)
     for lo in range(0, len(pts), 256):
         p = pts[lo:lo + 256]
         dx, dy = p[:, None, 0] - C[None, :, 0], p[:, None, 1] - C[None, :, 1]
@@ -159,12 +161,32 @@ def _surface_at(base, pts):
         k = worst.argmax(1)                     # the triangle the point is in (or nearest to it)
         r = np.arange(len(p))
         inside = worst[r, k] > -1e-6
+        on[lo:lo + 256] = inside
         w1, w2, w3 = l1[r, k], l2[r, k], l3[r, k]
         t = T[k]
         for out, val in ((front, base['front']), (back, base['back'])):
             v = w1 * val[t[:, 0]] + w2 * val[t[:, 1]] + w3 * val[t[:, 2]]
             out[lo:lo + 256] = np.where(inside, v, 0.0)
-    return front, back
+    return front, back, on
+
+
+def _fill_harmonic(values, known, tris, iterations=400):
+    """Values at the unknown vertices of a triangle mesh, filled smoothly from the known ones
+    (each unknown the mean of its neighbors). Used where a layer leaves the part under it: a hole
+    in that part (between a skull's eyes, nose and teeth) or past its edge."""
+    import numpy as np
+    if known.all() or not known.any():
+        return values
+    n = len(values)
+    e = np.concatenate([tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]]])
+    e = np.concatenate([e, e[:, ::-1]])
+    deg = np.bincount(e[:, 0], minlength=n).astype(float)
+    deg[deg == 0] = 1
+    v = np.where(known, values, values[known].mean())
+    for _ in range(iterations):
+        mean = np.bincount(e[:, 0], weights=v[e[:, 1]], minlength=n) / deg
+        v = np.where(known, values, mean)
+    return v
 
 
 def lathe_profile(outline, steps=24, ends='closed'):
@@ -899,7 +921,13 @@ class Mesh:
             if max(abs(to_base[i][2] - (1.0 if i == 2 else 0.0)) for i in range(3)) > 1e-6:
                 raise ValueError('inflate: over= needs the same plane and rot as that part')
             q = np.array([tuple((to_base @ Vector((u, v, 0)))[:3]) for u, v in co])
-            bf, bb = _surface_at(base, q[:, :2])
+            bf, bb, on = _surface_at(base, q[:, :2])
+            # Where the layer leaves the part below (its holes, or past its edge) there is no
+            # surface to sit on: carry the surface over smoothly instead of dropping to its
+            # middle plane, which stood up as steps and bone ridges between eyes, nose and teeth.
+            tri_arr = np.array(tris)
+            bf = _fill_harmonic(bf, on, tri_arr)
+            bb = _fill_harmonic(bb, on, tri_arr)
             wf = wf + bf - q[:, 2]
             if back > 0:
                 wb = wb + bb - q[:, 2]
@@ -931,7 +959,10 @@ class Mesh:
                 face((vf[b_], vf[a_], vb[a_], vb[b_]))
         verts = list(dict.fromkeys(vf + vb))
         if over is None:      # a layer on another part is judged with that part
-            self._inflated.append({'thickness': round(depth + back + rim, 4), 'width': round(min(span), 4),
+            # width = the widest circle that fits inside: a claw-winged guard is as thin as its
+            # body, not as its bounding box
+            fit = 2 * float(dist.max()) if len(dist) else min(span)
+            self._inflated.append({'thickness': round(depth + back + rim, 4), 'width': round(min(min(span), fit), 4),
                                    'center': [round(c, 3) for c in m @ Vector((sum(us) / len(us), sum(vs) / len(vs), 0))]})
         part = self._part(verts, color)
         part._inflate = {'m': m, 'co': co, 'tris': np.array(tris), 'front': wf, 'back': wb}
