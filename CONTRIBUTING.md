@@ -1,4 +1,4 @@
-# Contributing to blender-forge
+# Contributing to blender-asset-forge
 
 Thanks for wanting to help. Bug reports, tests on a setup we have not tried (see
 [What has been tried](README.md#what-has-been-tried)), new examples and pull requests are all
@@ -19,7 +19,7 @@ By taking part you agree to the [Code of Conduct](CODE_OF_CONDUCT.md).
 You need Blender (5.3 is what we test on) and Python 3.10 or newer.
 
 ```bash
-git clone https://github.com/<you>/blender-forge && cd blender-forge
+git clone https://github.com/<you>/blender-asset-forge && cd blender-asset-forge
 pip install -e '.[api]'
 forge doctor                    # finds Blender; set BLENDER=/path/to/blender if it doesn't
 python -m unittest discover -s tests -v
@@ -31,7 +31,7 @@ you work, run only the module you are changing, for example
 
 ## Rules for code
 
-**No new dependencies.** blender-forge runs on the Python standard library alone, and that is a
+**No new dependencies.** blender-asset-forge runs on the Python standard library alone, and that is a
 promise to its users. The only exception is the optional `anthropic` package (`[api]`). If you
 think something truly needs a library, ask in an issue first.
 

@@ -3,7 +3,7 @@ requires = ["setuptools>=77"]   # license as an SPDX expression
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "blender-forge"
+name = "blender-asset-forge"   # on PyPI; "blenderforge" is another project
 version = "0.2.0"
 description = "Build, measure, preview and check 3D game assets with headless Blender: made for coding agents."
 readme = "README.md"
@@ -24,9 +24,9 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/ahmetcakr/blender-forge"
-Issues = "https://github.com/ahmetcakr/blender-forge/issues"
-Changelog = "https://github.com/ahmetcakr/blender-forge/releases"
+Homepage = "https://github.com/ahmetcakr/blender-asset-forge"
+Issues = "https://github.com/ahmetcakr/blender-asset-forge/issues"
+Changelog = "https://github.com/ahmetcakr/blender-asset-forge/releases"
 
 [project.optional-dependencies]
 api = ["anthropic>=1.0"]

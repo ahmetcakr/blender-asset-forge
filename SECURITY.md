@@ -9,7 +9,7 @@ how to reproduce it, and what an attacker could do with it.
 You will get an answer as soon as possible. Once a fix is out, the report can be made public, with
 credit to you if you want it.
 
-## What blender-forge protects
+## What blender-asset-forge protects
 
 These are the promises a report can be about:
 
@@ -19,7 +19,7 @@ These are the promises a report can be about:
 - **Keys stay on your computer.** API keys are stored in `~/.config/blender-forge/accounts.json`
   (`%APPDATA%\blender-forge\accounts.json` on Windows), readable only by you, and are never sent back to the page or written to logs.
 - **Sign-ins stay with the provider.** Signing in runs the provider's own command-line agent;
-  blender-forge never sees a password or token.
+  blender-asset-forge never sees a password or token.
 - **Agents change only the model's folder.** Command-line agents may write files only in the
   model's folder, and `./forge` is the only command they may run.
 - **Served files are limited.** The app serves only its own static files and the known files of a

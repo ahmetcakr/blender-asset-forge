@@ -74,6 +74,9 @@ INSTALL = {
     'codex': 'Install it with: npm install -g @openai/codex (or give its path).',
 }
 
+# How to add the optional anthropic package to the environment blender-forge runs in.
+INSTALL_ANTHROPIC = 'pip install anthropic (with pipx: pipx inject blender-asset-forge anthropic)'
+
 FIELDS = ('provider', 'method', 'label', 'model', 'key', 'base_url', 'path', 'effort')
 EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')
 LEGACY = {'claude-code': 'claude-code', 'api': 'claude-api'}   # old project 'engine' values
@@ -307,7 +310,7 @@ def status(acct):
             try:
                 import anthropic  # noqa: F401
             except ImportError:
-                return {'ready': False, 'text': "Needs the anthropic package: pip install 'blender-forge[api]'"}
+                return {'ready': False, 'text': f'Needs the anthropic package: {INSTALL_ANTHROPIC}'}
             if acct.api_key():
                 return {'ready': True, 'text': 'Key set. Billed per use on your API account.'}
             return {'ready': True, 'text': 'No key saved: uses ANTHROPIC_API_KEY or an `ant auth login` profile.'}
@@ -471,7 +474,7 @@ def test(acct, timeout=20):
         try:
             import anthropic
         except ImportError:
-            raise ValueError("Needs the anthropic package: pip install 'blender-forge[api]'")
+            raise ValueError(f'Needs the anthropic package: {INSTALL_ANTHROPIC}')
         key = acct.api_key()
         try:
             client = anthropic.Anthropic(api_key=key) if key else anthropic.Anthropic()
@@ -498,7 +501,7 @@ def http_json(method, url, key='', body=None, timeout=600):
     ValueError (unreachable)."""
     if not url.startswith(('http://', 'https://')):
         raise ValueError(f'Not a web address: {url!r}')
-    headers = {'Content-Type': 'application/json', 'Accept': 'application/json', 'User-Agent': 'blender-forge'}
+    headers = {'Content-Type': 'application/json', 'Accept': 'application/json', 'User-Agent': 'blender-asset-forge'}
     if key:
         headers['Authorization'] = f'Bearer {key}'
     data = json.dumps(body).encode('utf-8') if body is not None else None

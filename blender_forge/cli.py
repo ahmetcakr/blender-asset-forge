@@ -238,7 +238,7 @@ def _main(argv=None):
         prog='forge',
         description='Headless Blender asset forge: build models from Python recipes, measure them, '
                     'render previews and check budgets.')
-    p.add_argument('--version', action='version', version=f'blender-forge {__version__}')
+    p.add_argument('--version', action='version', version=f'blender-asset-forge {__version__}')
     p.add_argument('--blender', help='path to the Blender executable (or set BLENDER)')
     p.add_argument('--json', action='store_true', help='print the raw JSON result')
     p.add_argument('-v', '--verbose', action='store_true', help="show Blender's output")

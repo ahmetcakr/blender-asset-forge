@@ -1,10 +1,10 @@
-# blender-forge
+# blender-asset-forge
 
 **Build 3D game assets from Python recipes, with headless Blender, and check them before they ship.**
 
-![Four models built from Python recipes: iron lantern, bearded axe, heraldic shield, treasure chest](https://raw.githubusercontent.com/ahmetcakr/blender-forge/main/docs/hero.png)
+![Four models built from Python recipes: iron lantern, bearded axe, heraldic shield, treasure chest](https://raw.githubusercontent.com/ahmetcakr/blender-asset-forge/main/docs/hero.png)
 
-Coding agents can write the geometry, but they can't see it. blender-forge closes that loop
+Coding agents can write the geometry, but they can't see it. blender-asset-forge closes that loop
 without opening Blender:
 
 - **build**: a recipe (a plain Python file) becomes a `.glb`.
@@ -69,31 +69,31 @@ The preview sheet is what the agent reads after every build: front and side next
 figure, a view from above, two 3/4 views, close-ups of the details the recipe names and, for a
 model made from a picture, the model's outline over the reference and where the two differ.
 
-![Preview sheet: front and side with a 1.8 m figure, a view from above, two 3/4 views, close-ups, and the model's outline over the reference picture](https://raw.githubusercontent.com/ahmetcakr/blender-forge/main/docs/preview_sheet.png)
+![Preview sheet: front and side with a 1.8 m figure, a view from above, two 3/4 views, close-ups, and the model's outline over the reference picture](https://raw.githubusercontent.com/ahmetcakr/blender-asset-forge/main/docs/preview_sheet.png)
 
 ## Showcase
 
-Each model shows one thing the engine does. The recipes are in [examples/](https://github.com/ahmetcakr/blender-forge/tree/main/examples/); every frame
+Each model shows one thing the engine does. The recipes are in [examples/](https://github.com/ahmetcakr/blender-asset-forge/tree/main/examples/); every frame
 below is rendered from the built `.glb` with `forge turntable --engine cycles`.
 
 | | |
 |:-:|:-:|
-| ![Iron lantern](https://raw.githubusercontent.com/ahmetcakr/blender-forge/main/docs/showcase/iron_lantern.gif) | ![Bearded axe](https://raw.githubusercontent.com/ahmetcakr/blender-forge/main/docs/showcase/bearded_axe.gif) |
-| **[Iron lantern](https://github.com/ahmetcakr/blender-forge/blob/main/examples/iron_lantern.py)**<br>glass panes, a glowing flame, rust | **[Bearded axe](https://github.com/ahmetcakr/blender-forge/blob/main/examples/bearded_axe.py)**<br>`blade()` edge, brushed steel, glowing runes, wood grain |
-| ![Heraldic shield](https://raw.githubusercontent.com/ahmetcakr/blender-forge/main/docs/showcase/heraldic_shield.gif) | ![Treasure chest](https://raw.githubusercontent.com/ahmetcakr/blender-forge/main/docs/showcase/treasure_chest.gif) |
-| **[Heraldic shield](https://github.com/ahmetcakr/blender-forge/blob/main/examples/heraldic_shield/recipe.py)**<br>traced from a [reference picture](https://github.com/ahmetcakr/blender-forge/blob/main/examples/heraldic_shield/reference.png), match 0.995 | **[Treasure chest](https://github.com/ahmetcakr/blender-forge/blob/main/examples/treasure_chest.py)**<br>planks with grain, iron bands, 520 coins |
+| ![Iron lantern](https://raw.githubusercontent.com/ahmetcakr/blender-asset-forge/main/docs/showcase/iron_lantern.gif) | ![Bearded axe](https://raw.githubusercontent.com/ahmetcakr/blender-asset-forge/main/docs/showcase/bearded_axe.gif) |
+| **[Iron lantern](https://github.com/ahmetcakr/blender-asset-forge/blob/main/examples/iron_lantern.py)**<br>glass panes, a glowing flame, rust | **[Bearded axe](https://github.com/ahmetcakr/blender-asset-forge/blob/main/examples/bearded_axe.py)**<br>`blade()` edge, brushed steel, glowing runes, wood grain |
+| ![Heraldic shield](https://raw.githubusercontent.com/ahmetcakr/blender-asset-forge/main/docs/showcase/heraldic_shield.gif) | ![Treasure chest](https://raw.githubusercontent.com/ahmetcakr/blender-asset-forge/main/docs/showcase/treasure_chest.gif) |
+| **[Heraldic shield](https://github.com/ahmetcakr/blender-asset-forge/blob/main/examples/heraldic_shield/recipe.py)**<br>traced from a [reference picture](https://github.com/ahmetcakr/blender-asset-forge/blob/main/examples/heraldic_shield/reference.png), match 0.995 | **[Treasure chest](https://github.com/ahmetcakr/blender-asset-forge/blob/main/examples/treasure_chest.py)**<br>planks with grain, iron bands, 520 coins |
 
 ### From a picture
 
 One picture in, a game-ready model out: each model below was built from the generated picture on
 its left, then rendered from the front and at 3/4.
 
-![A skull sword and a winged sword: each reference picture next to the built model, from the front and at 3/4](https://raw.githubusercontent.com/ahmetcakr/blender-forge/main/docs/from_picture.png)
+![A skull sword and a winged sword: each reference picture next to the built model, from the front and at 3/4](https://raw.githubusercontent.com/ahmetcakr/blender-asset-forge/main/docs/from_picture.png)
 
-- **[Skull sword](https://github.com/ahmetcakr/blender-forge/blob/main/examples/skull_sword/recipe.py)** (9,694 tris, match 0.819): the claw guard and
+- **[Skull sword](https://github.com/ahmetcakr/blender-asset-forge/blob/main/examples/skull_sword/recipe.py)** (9,694 tris, match 0.819): the claw guard and
   blade are traced from the picture, the skull is inflated from a drawn outline (its sockets and
   teeth come from the picture's relief), and the picture is baked onto both faces.
-- **[Winged sword](https://github.com/ahmetcakr/blender-forge/blob/main/examples/winged_sword/recipe.py)** (3,252 tris, match 0.945): blade, wings,
+- **[Winged sword](https://github.com/ahmetcakr/blender-asset-forge/blob/main/examples/winged_sword/recipe.py)** (3,252 tris, match 0.945): blade, wings,
   langet and pommel star are traced from the picture, one wing is mirrored for the other, the
   medallion is a ring with amethyst gems, and a gold spiral wraps the purple grip.
 
@@ -108,7 +108,7 @@ recipe, builds it, compares the preview with your picture, and fixes it until th
 model then appears in a 3D viewer; the **Figure** button stands a 1.8 m figure next to it for
 scale.
 
-![The web app: the skull sword in the 3D viewer, with its recipe open](https://raw.githubusercontent.com/ahmetcakr/blender-forge/main/docs/ui.png)
+![The web app: the skull sword in the 3D viewer, with its recipe open](https://raw.githubusercontent.com/ahmetcakr/blender-asset-forge/main/docs/ui.png)
 
 After that:
 
@@ -126,13 +126,13 @@ conversation so far and the current files, and goes on from there.
 
 | Provider | Sign in with your account | API key (billed per use) |
 |---|---|---|
-| Claude | [Claude Code](https://claude.com/claude-code) | Claude API: `pip install 'blender-forge[api]'`, a key or `ant auth login` |
+| Claude | [Claude Code](https://claude.com/claude-code) | Claude API: `pipx install 'blender-asset-forge[api]'`, a key or `ant auth login` |
 | Gemini | [Antigravity CLI](https://antigravity.google/docs/cli/) (`agy`), Google sign-in | Gemini API key ([AI Studio](https://aistudio.google.com/apikey)) |
 | OpenAI | [Codex CLI](https://github.com/openai/codex) (`npm install -g @openai/codex`), ChatGPT sign-in | OpenAI API key |
 | DeepSeek | | DeepSeek API key |
 | Any OpenAI-compatible endpoint | | address and key (OpenRouter, a local Ollama with no key, ...) |
 
-Signing in runs the provider's own command-line agent, which keeps its own sign-in: blender-forge
+Signing in runs the provider's own command-line agent, which keeps its own sign-in: blender-asset-forge
 never sees a password or token. **Test** on an API account lists its models to pick from. A model
 that cannot read pictures (some DeepSeek models) is noticed on the first request and works from the
 picture's measurements and the build reports instead; expect weaker results from it.
@@ -149,7 +149,7 @@ and keys are never sent back to the page. Everything you make is kept in `./forg
 Live control (an MCP server talking to an open Blender) is great for exploring. For a game's asset
 pipeline it has gaps:
 
-| | Live Blender over MCP | blender-forge |
+| | Live Blender over MCP | blender-asset-forge |
 |---|---|---|
 | Blender window | must be open and connected | none; runs in the background, CI and servers too |
 | Result | a scene shaped by many edits | a recipe file: diff it, review it, rebuild it |
@@ -160,17 +160,19 @@ pipeline it has gaps:
 ## Install
 
 You need **Blender** 4.2 LTS or newer (developed with 5.3; the tests also pass on 4.2 LTS) and
-**Python 3.10+**. blender-forge has no Python dependencies.
+**Python 3.10+**. blender-asset-forge has no Python dependencies.
 
 ```bash
-pipx install blender-forge
+pipx install blender-asset-forge
 # with the Claude API engine for the web app:
-pipx install 'blender-forge[api]'
+pipx install 'blender-asset-forge[api]'
 # the latest from main, or from a clone:
-pipx install git+https://github.com/ahmetcakr/blender-forge
+pipx install git+https://github.com/ahmetcakr/blender-asset-forge
 pip install -e '.[api]'
 forge doctor        # finds Blender; set BLENDER=/path/to/blender if it doesn't
 ```
+
+The command is `forge`. (`blenderforge` on PyPI is an unrelated project.)
 
 ## A recipe
 
@@ -201,7 +203,7 @@ The modeling API is small:
 - **Finishing:** `blotches` (rust, moss, soot) and `weather` (worn edges, dirty cavities, ground shadow), baked into vertex colors.
 
 Plain `bpy` works too: return any objects, and their modifiers are applied at export. Full
-reference: [blender_forge/skill/API.md](https://github.com/ahmetcakr/blender-forge/blob/main/blender_forge/skill/API.md).
+reference: [blender_forge/skill/API.md](https://github.com/ahmetcakr/blender-asset-forge/blob/main/blender_forge/skill/API.md).
 
 ## Commands
 
@@ -226,7 +228,7 @@ audit assets from any source. Put `--json` before the command for machine-readab
 
 ## Use it with a coding agent
 
-The skill in [blender_forge/skill/](https://github.com/ahmetcakr/blender-forge/tree/main/blender_forge/skill/) teaches the loop: write a recipe, build
+The skill in [blender_forge/skill/](https://github.com/ahmetcakr/blender-asset-forge/tree/main/blender_forge/skill/) teaches the loop: write a recipe, build
 it, look at the preview, fix it, and repeat.
 
 - **Claude Code:** `forge skill` copies it to `.claude/skills/blender-forge/` in your project;
@@ -254,7 +256,7 @@ Pull requests that only change the docs (`.md` files at the top, `docs/`) skip t
 
 ## What has been tried
 
-blender-forge is young, and a person has used it on one setup so far: **Linux** (Arch based),
+blender-asset-forge is young, and a person has used it on one setup so far: **Linux** (Arch based),
 Blender 5.3, Python 3.14, in Chrome and Firefox. The test suite passes on the other systems below,
 but nobody has used the app on them by hand yet.
 
@@ -283,9 +285,9 @@ worked.
 
 ## Contributing
 
-Bug reports, ideas and pull requests are welcome. Please read [CONTRIBUTING.md](https://github.com/ahmetcakr/blender-forge/blob/main/CONTRIBUTING.md)
-first, and report security problems privately as [SECURITY.md](https://github.com/ahmetcakr/blender-forge/blob/main/SECURITY.md) describes.
+Bug reports, ideas and pull requests are welcome. Please read [CONTRIBUTING.md](https://github.com/ahmetcakr/blender-asset-forge/blob/main/CONTRIBUTING.md)
+first, and report security problems privately as [SECURITY.md](https://github.com/ahmetcakr/blender-asset-forge/blob/main/SECURITY.md) describes.
 
 ## License
 
-MIT, see [LICENSE](https://github.com/ahmetcakr/blender-forge/blob/main/LICENSE). Assets you build with it are yours.
+MIT, see [LICENSE](https://github.com/ahmetcakr/blender-asset-forge/blob/main/LICENSE). Assets you build with it are yours.
