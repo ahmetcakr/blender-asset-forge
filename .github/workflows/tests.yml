@@ -104,17 +104,25 @@ jobs:
         shell: bash
         run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} python -m unittest discover -s tests -v
 
-  # The one check the main branch requires: it passes when the tests passed or were skipped.
+  # The one check the main branch requires: it passes when the tests passed or were skipped. A
+  # macOS job GitHub never started (no runner free, no step ran) is let through with a warning;
+  # one that ran and failed is not. See .github/scripts/tests_passed.py.
   passed:
     name: Tests passed
     needs: [changes, test]
     if: always()
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read       # to list this run's jobs
     steps:
+      - uses: actions/checkout@v7
       - shell: bash
         env:
           CHANGES: ${{ needs.changes.result }}
           TESTS: ${{ needs.test.result }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           echo "what changed: $CHANGES, tests: $TESTS"
-          [ "$CHANGES" = success ] && { [ "$TESTS" = success ] || [ "$TESTS" = skipped ]; }
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" > jobs.json
+          python3 .github/scripts/tests_passed.py jobs.json
