@@ -394,6 +394,8 @@ class ServerTest(unittest.TestCase):
         # An agent that breaks the triangle budget and says it is fine; asked again, it fixes it.
         agent = fake_cli("""
             import json, re, sys
+            if 'exec' not in sys.argv:   # a sign-in or version check, not a turn
+                sys.exit(0)
             text = sys.stdin.read()
             with open('prompts.txt', 'a', encoding='utf-8') as fh:
                 fh.write(text + '\\n=====\\n')
