@@ -45,6 +45,16 @@ How to work:
    A picture taken from the front shows reliefs, not full 3D: keep such decorations (a skull on a
    guard, a crest on a shield) shallow, about a third as deep as they are wide, with a broad front,
    so the projected picture lands on them cleanly.
+   When the measurements say the object was turned upright, the picture you see is that
+   straightened copy, reference_upright.png, and every measured pixel refers to it: build the
+   object as it stands there and set META['reference'] = {'image': 'reference_upright.png', ...}.
+   A leaning picture is never a reason to leave out projection or relief.
+   Carving, embossing, runes and ornament are relief, not paint: project them with depth= (m), as
+   the measurements' notes suggest for each band with surface detail; a projection without depth
+   looks painted on. Pictures are often drawn a little turned or in perspective: build parts square
+   and project a flat-faced part that shows its own outline (a hammer block, a plaque, a shield)
+   with fit=True, which presses its face in the picture square onto it; otherwise its pattern lands
+   crooked on its edges. angle= is for a part whose outline is hidden.
    Put the picture-to-model mapping in META['reference'] once (px: two pixels, to: the model X, Z
    they land on); project() uses it. Raised shapes the picture shows (an emblem, a cut-out guard,
    a blade's outline) come from f.trace(...): it returns their outline in model coordinates for
@@ -76,7 +86,8 @@ Limits:
 
 CLI_TOOLS = """\
 In this folder:
-- reference image: {reference}
+- reference image: {reference} (when this is reference_upright.png, the original picture turned
+  upright: model from it)
 - analysis.png: the reference with the measured bands numbered (when it could be measured)
 - write your analysis to analysis.md, then the recipe to recipe.py
 - build: ./forge build recipe.py -o model.glb --preview preview.png --draft

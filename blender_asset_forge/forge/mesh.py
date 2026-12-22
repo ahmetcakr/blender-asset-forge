@@ -396,7 +396,8 @@ class Part:
                 f[layer] = axis
         return self
 
-    def project(self, px=None, to=None, image=None, sides='front', facing=0.3, relief=0.0):
+    def project(self, px=None, to=None, image=None, sides='front', facing=0.3, relief=0.0, depth=None,
+                angle=0.0, fit=False):
         """Project a picture onto the part's faces that look toward the front (-Y), like a slide
         projector, and bake it into the color texture: emblems, engravings, filigree, faces, text, a
         painted pattern. px=((x0, y0), (x1, y1)) are two pixels of the picture (y down) and
@@ -407,16 +408,60 @@ class Part:
         the part's vertical axis (helmets, vases, armor, columns: decoration that goes round): the
         front stays close to the picture, the sides are not smeared and the back continues it
         mirrored; facing is then not used. Faces turned away by more than `facing` (0..1)
-        fade to their painted color. relief > 0 (about 0.5..2) also bakes the picture's dark lines
-        as engraved, so they catch the light. Wear on the same faces lies on top."""
+        fade to their painted color.
+
+        depth (m) gives the picture's carving and embossing real depth in the baked normal map: its
+        fine light-dark detail becomes height (lighter rises, darker sinks, broad shading ignored),
+        up to `depth` m deep, so grooves and raised edges catch the light from every side. About
+        0.001-0.004 for engraving, runes and filigree on a weapon. relief is the older knob: relief=1
+        is depth=0.0015.
+
+        angle (degrees, counterclockwise on screen) is how far this part is turned in the picture
+        (forge analyze notes it per band): the picture is turned back by it around the part's own
+        middle, so a pattern drawn slightly crooked lands square on a part built square.
+
+        fit=True presses the part's own face in the picture straight onto the part, however it is
+        drawn there: turned, skewed by perspective, or a little off the mapping. Around where the
+        part lies in the picture, the picture's outline gives its four sides; that four-cornered
+        piece of picture is stretched onto the part's front. For flat-faced parts that show their
+        own outline (a hammer block, a plaque, a shield, a book): not for a part that is round, or
+        whose outline in the picture is hidden by neighbors on all sides. A side where a neighbor
+        joins keeps the mapping's own edge.
+        Wear on the same faces lies on top."""
         from . import reference
         (x0, y0, x1, y1), (u0, z0, u1, z1) = reference.mapping(px, to, 'project')
         if image is None and reference.SPEC:
             image = reference.SPEC.get('image')
         if sides not in ('front', 'both', 'wrap'):
             raise ValueError("project: sides must be 'front', 'both' or 'wrap'")
+        if depth is None:
+            depth = 0.0015 * float(relief)
+        if depth < 0:
+            raise ValueError('project: depth must not be negative')
         spec = {'image': image, 'px': [x0, y0, x1, y1], 'to': [u0, z0, u1, z1], 'sides': sides,
-                'facing': float(facing), 'relief': float(relief)}
+                'facing': float(facing), 'depth': float(depth), 'angle': float(angle)}
+        if angle:   # turned around the part's own middle, where it lies in the picture
+            lo, hi = self.bounds()
+            cu, cz = (lo[0] + hi[0]) / 2, (lo[2] + hi[2]) / 2
+            spec['pivot'] = [round(x0 + (cu - u0) * (x1 - x0) / (u1 - u0), 3),
+                             round(y0 + (cz - z0) * (y1 - y0) / (z1 - z0), 3)]
+        if fit:
+            if sides == 'wrap':
+                raise ValueError("project: fit=True is for flat faces, not sides='wrap'")
+            lo, hi = self.bounds()
+            px_of = lambda u, z: (x0 + (u - u0) * (x1 - x0) / (u1 - u0), y0 + (z - z0) * (y1 - y0) / (z1 - z0))  # noqa: E731
+            (ax, ay), (bx, by) = px_of(lo[0], hi[2]), px_of(hi[0], lo[2])     # top left, bottom right
+            rect = (min(ax, bx), min(ay, by), max(ax, bx), max(ay, by))
+            pic = reference.pixels(reference.path(image, 'project'))
+            mask = (pic[..., 3] > 0.5) if reference.background(pic) is None else reference.object_mask(pic)
+            quad = reference.fit_face(mask, rect)
+            if quad is None:
+                print(f'project(fit=True): no outline of this part found in the picture around px '
+                      f'{tuple(round(v) for v in rect)}; projected without fitting')
+            else:
+                r0x, r0y, r1x, r1y = rect
+                spec['warp'] = [round(v, 9) for v in reference.homography(
+                    [(r0x, r0y), (r1x, r0y), (r1x, r1y), (r0x, r1y)], quad)]
         if sides == 'wrap':     # wrapped around the model's vertical axis, its plan an ellipse
             lo, hi = self.mesh.all.bounds()
             w, d = max(hi[0] - lo[0], 1e-6), max(hi[1] - lo[1], 1e-6)

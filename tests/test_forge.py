@@ -6,12 +6,14 @@
 import glob
 import hashlib
 import json
+import math
 import os
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 import zlib
 
@@ -345,7 +347,7 @@ class ForgeTest(unittest.TestCase):
 
     def test_project_picture(self):
         """Part.project() bakes the picture onto the front: the left half red, the right half blue as in
-        plate.png; relief adds a normal map; a missing picture is a clear error."""
+        plate.png; depth adds a normal map; a missing picture is a clear error."""
         work = self.out('plate')
         os.makedirs(work)
         recipe = os.path.join(work, 'projected_plate.py')
@@ -369,6 +371,100 @@ class ForgeTest(unittest.TestCase):
         blue = sum(1 for r, g, b in color if b > 150 and r < 80)
         self.assertGreater(red, 200)
         self.assertGreater(blue, 200)
+        # depth: the edge between the halves is a step in height, so the normal map bends there
+        normal = png_pixels(glb_image(gltf, binary, mat['normalTexture']['index']))
+        bent = sum(1 for r, g, b in normal if abs(r - 128) > 4 or abs(g - 128) > 4)
+        self.assertGreater(bent, 20)
+
+    def test_project_fit_presses_a_skewed_face_square(self):
+        """A block face drawn skewed (turned and in perspective) with a frame on it, and a plate built
+        square and 1 cm off: fit=True lands the frame square on the plate; without it the frame is
+        crooked."""
+        work = self.out('fit')
+        os.makedirs(work)
+        quad = [(110, 95), (300, 118), (292, 318), (98, 300)]   # top left, top right, bottom right, bottom left
+
+        def inside(x, y, q):
+            n = len(q)
+            return all((q[(i + 1) % n][0] - q[i][0]) * (y - q[i][1]) - (q[(i + 1) % n][1] - q[i][1]) * (x - q[i][0]) >= 0
+                       for i in range(n))
+
+        def lerp(a, b, t):
+            return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+
+        def at(s, t):   # a point s across and t down the skewed face
+            return lerp(lerp(quad[0], quad[1], s), lerp(quad[3], quad[2], s), t)
+        outer = [at(0.15, 0.15), at(0.85, 0.15), at(0.85, 0.85), at(0.15, 0.85)]
+        inner = [at(0.19, 0.19), at(0.81, 0.19), at(0.81, 0.81), at(0.19, 0.81)]
+        rows = []
+        for y in range(400):
+            row = b''
+            for x in range(400):
+                if inside(x, y, outer) and not inside(x, y, inner):
+                    row += bytes((25, 25, 25, 255))
+                elif inside(x, y, quad):
+                    row += bytes((200, 200, 205, 255))
+                else:
+                    row += bytes((0, 0, 0, 0))
+            rows.append(bytes([0]) + row)
+        write_png(os.path.join(work, 'face.png'), 400, 400, b''.join(rows))
+        slopes = {}
+        for fit in (False, True):
+            recipe = os.path.join(work, f'plate{int(fit)}.py')
+            with open(recipe, 'w') as fh:
+                fh.write(textwrap.dedent(f'''
+                    import forge as f
+                    META = {{'name': 'plate', 'budget': {{'tris': 500}},
+                            'reference': {{'image': 'face.png', 'px': ((0, 0), (400, 400)),
+                                          'to': ((-0.2, 0.4), (0.2, 0.0))}}}}
+                    def build(ctx):
+                        m = f.Mesh(ctx.name)
+                        m.box((0.19, 0.02, 0.2), at=(0.01, 0, 0.2), color='#888888').project(fit={fit})
+                        return m.done()
+                '''))
+            png = self.out(f'fit{int(fit)}.png')
+            forge('render', recipe, '-o', png, '--size', '400', '--azimuth', '0', '--elevation', '0',
+                  '--lens', '300', '--backdrop', 'light', '--draft')
+            with open(png, 'rb') as fh:
+                data = fh.read()
+            w = struct.unpack('>I', data[16:20])[0]
+            dark = [(i % w, i // w) for i, (r, g, b) in enumerate(png_pixels(data)) if r + g + b < 210]
+            ys = sorted(y for _, y in dark)
+            cut = ys[len(ys) // 8]
+            top = [(x, y) for x, y in dark if y <= cut]        # the frame's top edge
+            n = len(top)
+            mx, my = sum(x for x, _ in top) / n, sum(y for _, y in top) / n
+            k = sum((x - mx) * (y - my) for x, y in top) / sum((x - mx) ** 2 for x, _ in top)
+            slopes[fit] = math.degrees(math.atan(k))
+        self.assertLess(abs(slopes[True]), 1.0, slopes)
+        self.assertGreater(abs(slopes[False]), 2.5, slopes)
+
+    def test_analyze_finds_relief_and_turned_parts(self):
+        """A head carved with a fine pattern and drawn turned 5 degrees on a plain haft: analyze calls the
+        head relief and turned (counterclockwise positive), and the plain haft neither."""
+        def pixel(x, y):
+            u, v = x - 60, y - 40                                            # head center
+            c, s = math.cos(math.radians(5)), math.sin(math.radians(5))
+            hu, hv = c * u - s * v, s * u + c * v                            # turned back by 5 degrees
+            if abs(hu) < 50 and abs(hv) < 20:                                # head: a checker of 4 px cells
+                return (200, 200, 205, 255) if (int(hu + 100) // 4 + int(hv + 100) // 4) % 2 else (90, 90, 95, 255)
+            if 54 <= x < 66 and 60 <= y < 230:                               # plain haft
+                return (120, 90, 60, 255)
+            return (0, 0, 0, 0)
+        rows = [bytes([0]) + b''.join(bytes(pixel(x, y)) for x in range(120)) for y in range(240)]
+        pic = self.out('turned_head.png')
+        write_png(pic, 120, 240, b''.join(rows))
+        _, stdout, _ = forge('--json', 'analyze', pic)
+        r = json.loads(stdout)
+        self.assertNotIn('upright', r)
+        head = r['bands'][0]
+        haft = [b for b in r['bands'] if b['from_px'] <= 150 < b['to_px']][0]
+        self.assertAlmostEqual(head['turned_deg'], 5, delta=1.0)
+        self.assertGreater(head['fine_detail'], 0.09)
+        self.assertEqual(haft['turned_deg'], 0)
+        self.assertLess(haft['fine_detail'] or 0, 0.05)
+        self.assertTrue(any('Band 1: strong surface detail' in n for n in r['notes']), r['notes'])
+        self.assertTrue(any('angle=5' in n for n in r['notes']), r['notes'])
 
     def test_inflate(self):
         """inflate() swells a traced outline into a closed solid, depth to the front and back to the
@@ -553,6 +649,87 @@ class ForgeTest(unittest.TestCase):
         # the text form names the bands and the studs
         _, text, _ = forge('analyze', pic)
         self.assertIn('4 bright spots in a line', text)
+
+    def test_analyze_straightens_a_leaning_object(self):
+        """A spear drawn at 30 degrees is turned upright into a copy that analyze measures instead, and
+        that copy is the picture a recipe projects; an axe standing straight is left alone even though
+        its head sticks out to one side."""
+        def spear(u, v):   # upright model: shaft 8 px wide, a head 30 px wide at the top
+            if -4 <= u < 4 and -100 <= v < 70:
+                return (40, 40, 45, 255)
+            if 70 <= v < 110 and abs(u) < 15 * (110 - v) / 40:
+                return (210, 210, 215, 255)
+            return (0, 0, 0, 0)
+
+        def picture(path, shape, lean, w=260, h=260):
+            c, s = math.cos(math.radians(lean)), math.sin(math.radians(lean))
+            rows = []
+            for y in range(h):
+                row = []
+                for x in range(w):
+                    dx, dy = x - w / 2, h / 2 - y          # y up
+                    u, v = c * dx - s * dy, s * dx + c * dy   # back into the upright model
+                    row.append(bytes(shape(u, v)))
+                rows.append(bytes([0]) + b''.join(row))
+            write_png(path, w, h, b''.join(rows))
+
+        pic = self.out('spear30.png')
+        picture(pic, spear, 30)   # the top leans to the right
+        _, stdout, _ = forge('--json', 'analyze', pic)
+        r = json.loads(stdout)
+        upright = self.out('spear30_upright.png')
+        self.assertEqual(r['upright']['image'], upright)
+        self.assertAlmostEqual(r['upright']['turned_deg'], -30, delta=1)
+        self.assertEqual(r['object']['axis'], 'vertical')
+        self.assertLess(abs(r['object']['tilt_deg']), 1.5)
+        w, h = r['object']['size_px']
+        self.assertAlmostEqual(h, 210, delta=6)   # the spear's own length, no longer a diagonal
+        self.assertAlmostEqual(w, 30, delta=4)
+        self.assertIn('spear30_upright.png', r['notes'][0])
+        with open(upright, 'rb') as fh:
+            self.assertEqual(struct.unpack('>II', fh.read(24)[16:24]), tuple(r['image'].values()))
+        _, text, _ = forge('analyze', pic)
+        self.assertTrue(text.startswith('straightened: the object leaned'), text)
+
+        # --no-upright measures the picture as it is
+        os.remove(upright)
+        _, stdout, _ = forge('--json', 'analyze', pic, '--no-upright')
+        self.assertNotIn('upright', json.loads(stdout))
+        self.assertFalse(os.path.exists(upright))
+
+        def axe(u, v):   # haft upright, head on the right only
+            if -4 <= u < 4 and -100 <= v < 100:
+                return (120, 80, 50, 255)
+            if 4 <= u < 60 and 40 <= v < 95 - u // 3:
+                return (180, 180, 190, 255)
+            return (0, 0, 0, 0)
+        pic = self.out('axe.png')
+        picture(pic, axe, 0)
+        _, stdout, _ = forge('--json', 'analyze', pic)
+        self.assertNotIn('upright', json.loads(stdout))
+        self.assertFalse(os.path.exists(self.out('axe_upright.png')))
+
+        # a recipe projects from the upright copy: its pixels line up with the model
+        forge('analyze', self.out('spear30.png'))
+        recipe = self.out('spear_up.py')
+        with open(recipe, 'w') as fh:
+            fh.write(textwrap.dedent('''
+                import forge as f
+                S = 0.01
+                META = {'name': 'spear_up', 'budget': {'tris': 2000},
+                        'reference': {'image': 'spear30_upright.png', 'px': ((0, 0), (100, 100)),
+                                      'to': ((0, 0), (1, -1))}}
+                def build(ctx):
+                    m = f.Mesh(ctx.name)
+                    outline = f.trace('shape')[0]
+                    m.extrude(outline, 0.02, plane='XZ', color='#888888')
+                    return m.done()
+            '''))
+        _, stdout, _ = forge('--json', 'build', recipe, '-o', self.out('spear_up.glb'), '--draft')
+        st = json.loads(stdout)['stats']
+        self.assertAlmostEqual(st['size']['z'], 2.1, delta=0.08)   # 210 px upright at 1 cm per px
+        self.assertAlmostEqual(st['size']['x'], 0.30, delta=0.05)
+        self.assertGreater(st['match']['iou'], 0.9, st['match'])   # the front view covers the upright copy
 
     def test_surface_kinds_and_blade(self):
         """Metal, polished and glow parts export as glTF PBR and emissive materials; a blade has a

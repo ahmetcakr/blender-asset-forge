@@ -16,6 +16,7 @@ import re
 import threading
 import time
 
+UPRIGHT = 'reference_upright.png'   # written by forge analyze when the object leans
 IMAGE_TYPES = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp'}
 MODEL_TYPES = ('.glb', '.gltf', '.fbx', '.obj')
 
@@ -74,6 +75,13 @@ class Project:
             if os.path.isfile(self.path('reference' + ext)):
                 return 'reference' + ext
         return None
+
+    def picture(self):
+        """The picture agents model from: the copy forge analyze turned upright when the object leans
+        in the reference, else the reference itself. None without a reference."""
+        if os.path.isfile(self.path(UPRIGHT)):
+            return UPRIGHT
+        return self.reference()
 
     def source(self):
         for ext in MODEL_TYPES:

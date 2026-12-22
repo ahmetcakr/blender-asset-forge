@@ -4,7 +4,7 @@ and the back is planks with leather straps and a grip.
 
 Shows the reference workflow: META['reference'] pairs picture pixels with model points once;
 f.trace() cuts shapes out of the picture in those coordinates; Part.project() paints the picture
-onto the front faces (relief engraves its dark lines); every build checks the silhouette against
+onto the front faces (depth makes its carving relief); every build checks the silhouette against
 the picture (stats.match) and draws the overlay in the preview.
 """
 
@@ -110,7 +110,7 @@ def build(ctx):
         part.material('metal')
     for part in straps:
         part.wear(dirt=0.4, edges=0.3)
-    m.all.project(relief=0.8)
+    m.all.project(depth=0.0012)
 
     m.weather(ctx.rng, edge_wear=0.08, cavity=0.35, ground_ao=0.0, face_jitter=0.02)
     return m.done(smooth_angle=35)

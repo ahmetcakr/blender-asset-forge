@@ -471,3 +471,101 @@ def trace(mode='shape', region=None, pick=None, image=None, px=None, to=None, th
         mine = [h for h in inner if _inside(h[0], lp) and abs(_area(h)) < abs(_area(lp))]
         out.append((model(lp), [model(h)[::-1] for h in mine]))
     return out
+
+
+# ---------------------------------------------------------------- fitting a part's face
+
+FIT_MARGIN = 0.15     # how far around a part's place in the picture its own outline is looked for
+
+
+def _edge(samples, at, n_side):
+    """A line through edge samples: pos = a * at + b, fitted twice, the second time without the
+    samples far off the first line (a notch, a neighbor). None with too few samples."""
+    at, pos = np.asarray(at, dtype=np.float64), np.asarray(samples, dtype=np.float64)
+    if len(at) < max(6, n_side // 4):
+        return None
+    a, b = np.polyfit(at, pos, 1)
+    res = np.abs(pos - (a * at + b))
+    keep = res <= max(1.5, 2.5 * np.median(res))
+    if keep.sum() >= 6:
+        a, b = np.polyfit(at[keep], pos[keep], 1)
+    return float(a), float(b)
+
+
+def fit_face(mask, rect):
+    """Where a part's front face is in the picture. rect = (x0, y0, x1, y1): where the part lies
+    in the picture by the mapping (y down). Inside that place and a margin around it, each side of
+    the picture's own outline (top, bottom, left, right) is fitted with a straight line; a side
+    where the outline runs on past the place (a neighbor joins there) keeps the rectangle's own side.
+    Returns the four corners (top left, top right, bottom right, bottom left) in pixels, or None
+    when no outline of the part is found there."""
+    H, W = mask.shape
+    x0, y0, x1, y1 = rect
+    x0, x1 = min(x0, x1), max(x0, x1)
+    y0, y1 = min(y0, y1), max(y0, y1)
+    w, h = x1 - x0, y1 - y0
+    if w < 4 or h < 4:
+        return None
+    wx0, wx1 = int(max(0, math.floor(x0 - FIT_MARGIN * w))), int(min(W, math.ceil(x1 + FIT_MARGIN * w)))
+    wy0, wy1 = int(max(0, math.floor(y0 - FIT_MARGIN * h))), int(min(H, math.ceil(y1 + FIT_MARGIN * h)))
+    win = mask[wy0:wy1, wx0:wx1]
+    if win.sum() < 0.3 * w * h:
+        return None
+    # sample the middle 70 % of each side, so the corners (bevels, chamfers) do not bend the lines
+    cols = [c for c in range(int(x0 + 0.15 * w), int(x1 - 0.15 * w) + 1) if wx0 <= c < wx1]
+    rows = [r for r in range(int(y0 + 0.15 * h), int(y1 - 0.15 * h) + 1) if wy0 <= r < wy1]
+
+    def side(lines, along, first, at_edge):
+        got, at, touching = [], [], 0
+        for k in along:
+            line = lines(k)
+            idx = np.nonzero(line)[0]
+            if not len(idx):
+                continue
+            v = idx[0] if first else idx[-1]
+            if v == (0 if first else len(line) - 1):
+                touching += 1          # the outline runs on past the window: a neighbor
+                continue
+            got.append(v + at_edge)
+            at.append(k)
+        if touching > 0.5 * max(1, len(along)):
+            return None
+        return _edge(got, at, len(along))
+
+    top = side(lambda c: win[:, c - wx0], cols, True, wy0)
+    bottom = side(lambda c: win[:, c - wx0], cols, False, wy0)
+    left = side(lambda r: win[r - wy0, :], rows, True, wx0)
+    right = side(lambda r: win[r - wy0, :], rows, False, wx0)
+    if top is None and bottom is None and left is None and right is None:
+        return None
+    # a side not found keeps the rectangle's own (no slope)
+    top = top or (0.0, y0)
+    bottom = bottom or (0.0, y1)
+    left = left or (0.0, x0)
+    right = right or (0.0, x1)
+
+    def corner(hz, vt):           # y = a x + b meets x = c y + d
+        a, b = hz
+        c, d = vt
+        y = (a * d + b) / (1 - a * c)
+        return (c * y + d, y)
+    quad = [corner(top, left), corner(top, right), corner(bottom, right), corner(bottom, left)]
+    # a sane quadrilateral near the part's place, or nothing
+    qx = [p[0] for p in quad]
+    qy = [p[1] for p in quad]
+    if not (max(qx) - min(qx) > 0.5 * w and max(qy) - min(qy) > 0.5 * h
+            and max(qx) - min(qx) < 1.6 * w + 2 and max(qy) - min(qy) < 1.6 * h + 2):
+        return None
+    return quad
+
+
+def homography(src, dst):
+    """3x3 matrix mapping four points src onto four points dst (projective)."""
+    A, b = [], []
+    for (x, y), (u, v) in zip(src, dst):
+        A.append([x, y, 1, 0, 0, 0, -u * x, -u * y])
+        b.append(u)
+        A.append([0, 0, 0, x, y, 1, -v * x, -v * y])
+        b.append(v)
+    h = np.linalg.solve(np.array(A, dtype=np.float64), np.array(b, dtype=np.float64))
+    return [*map(float, h), 1.0]

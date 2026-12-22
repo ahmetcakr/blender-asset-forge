@@ -2,13 +2,14 @@
 brushed metal, rust, dirt in the cavities, worn edges).
 
 Both write face attributes (fx_*). After the recipe runs, every mesh that has any gets a UV unwrap and
-baked images (color, roughness, metallic, and a normal map when a projection has relief) made by Cycles
+baked images (color, roughness, metallic, and a normal map when a projection has depth) made by Cycles
 on top of its painted vertex colors. The images replace the vertex colors in its materials and travel
 inside the .glb. Meshes without either are left alone.
 """
 
 import json
 import math
+import os
 
 import bpy
 
@@ -81,14 +82,52 @@ def _picture(path, base):
     return out
 
 
+def _height(path, base):
+    """A height map of the picture's carving and embossing, as a data image (0.5 = flat): its fine
+    light-dark detail, lighter rising, with the broad shading of the photo taken away. Features
+    up to about 1/120 of the picture's long side count; it fades to flat at the outline, so the
+    silhouette does not turn into a cliff."""
+    import numpy as np
+    from . import reference
+    file = reference.path(path, 'project')
+    name = os.path.basename(file) + '.height'
+    if name in bpy.data.images:
+        return bpy.data.images[name]
+    a = reference.pixels(file)
+    # the object, as _picture() sees it: its alpha, or what is not the background around it
+    m = (a[..., 3] > 0.5) if reference.background(a) is None else reference.object_mask(a)
+    m = m.astype(np.float32)
+    lum = a[..., :3] @ np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
+    ys, xs = np.nonzero(m)
+    size = max(xs.max() - xs.min(), ys.max() - ys.min()) if len(xs) else max(a.shape[:2])
+    r = max(3.0, size / 120)
+    low = reference._blur(lum * m, r) / np.maximum(reference._blur(m, r), 1e-6)
+    hp = reference._blur((lum - low) * m, 1)
+    inside = np.clip(reference._blur(m, r) * 2 - 1, 0, 1)        # 0 at the outline, 1 well inside
+    scale = np.percentile(np.abs(hp[m > 0]), 98) if m.any() else 1.0
+    h = np.clip(hp / max(float(scale), 1e-4), -1, 1) * inside
+    rows, cols = h.shape
+    out = np.empty((rows, cols, 4), dtype=np.float32)
+    out[..., :3] = (0.5 + 0.5 * h)[..., None]
+    out[..., 3] = 1.0
+    img = bpy.data.images.new(name, cols, rows, alpha=False, float_buffer=True, is_data=True)
+    img.pixels.foreach_set(out[::-1].ravel())
+    img.pack()
+    return img
+
+
 def _bake(obj, size, base=None):
     _unwrap(obj)
     span = max(obj.dimensions) or 1.0
     axis = max(range(3), key=lambda i: obj.dimensions[i])     # brushed streaks run along the long side
     projections = json.loads(obj.get('forge_projections', '[]'))
     for p in projections:
+        p.setdefault('depth', 0.0015 * p.get('relief', 0.0))   # recipes saved before depth existed
+        p.setdefault('angle', 0.0)
         p['picture'] = _picture(p['image'], base)
-    kinds = ['color', 'roughness', 'metallic'] + (['normal'] if any(p['relief'] > 0 for p in projections) else [])
+        if p['depth'] > 0:
+            p['height'] = _height(p['image'], base)
+    kinds = ['color', 'roughness', 'metallic'] + (['normal'] if any(p['depth'] > 0 for p in projections) else [])
     images = {k: bpy.data.images.new(f'{obj.name}_{k}', size, size, alpha=False,
                                      float_buffer=False, is_data=(k != 'color'))
               for k in kinds}
@@ -264,14 +303,24 @@ def _wear_network(m, span, axis, projections=(), present=WEAR):
             xs = xyz.outputs['X']
             if p['sides'] == 'wrap':
                 xs = _wrapped_x(net, xyz, p['axis'])
-            # model (x, z) -> picture pixel -> image UV (v up)
-            u = net.math('MULTIPLY', net.math('SUBTRACT', xs, u0), (x1 - x0) / (u1 - u0) / w)
-            u = net.math('ADD', u, x0 / w)
-            v = net.math('MULTIPLY', net.math('SUBTRACT', xyz.outputs['Z'], z0), -(y1 - y0) / (z1 - z0) / h)
-            v = net.math('ADD', v, 1.0 - y0 / h)
+            # model (x, z) -> picture pixel (y down), turned back by the part's angle -> image UV (v up)
+            pu = net.math('ADD', net.math('MULTIPLY', net.math('SUBTRACT', xs, u0), (x1 - x0) / (u1 - u0)), x0)
+            pv = net.math('ADD', net.math('MULTIPLY', net.math('SUBTRACT', xyz.outputs['Z'], z0), (y1 - y0) / (z1 - z0)), y0)
+            if p.get('warp'):    # the part's square place -> its own four-cornered face in the picture
+                hm = p['warp']
+                den = net.math('ADD', net.math('ADD', net.math('MULTIPLY', pu, hm[6]), net.math('MULTIPLY', pv, hm[7])), hm[8])
+                nu = net.math('ADD', net.math('ADD', net.math('MULTIPLY', pu, hm[0]), net.math('MULTIPLY', pv, hm[1])), hm[2])
+                nv = net.math('ADD', net.math('ADD', net.math('MULTIPLY', pu, hm[3]), net.math('MULTIPLY', pv, hm[4])), hm[5])
+                pu, pv = net.math('DIVIDE', nu, den), net.math('DIVIDE', nv, den)
+            elif p['angle']:
+                cxp, cyp = p.get('pivot') or ((x0 + x1) / 2, (y0 + y1) / 2)
+                c, sn = math.cos(math.radians(p['angle'])), math.sin(math.radians(p['angle']))
+                du, dv = net.math('SUBTRACT', pu, cxp), net.math('SUBTRACT', pv, cyp)
+                pu = net.math('ADD', net.math('ADD', net.math('MULTIPLY', du, c), net.math('MULTIPLY', dv, sn)), cxp)
+                pv = net.math('ADD', net.math('SUBTRACT', net.math('MULTIPLY', dv, c), net.math('MULTIPLY', du, sn)), cyp)
             uv = net.node('ShaderNodeCombineXYZ')
-            net.set(uv.inputs['X'], u)
-            net.set(uv.inputs['Y'], v)
+            net.set(uv.inputs['X'], net.math('MULTIPLY', pu, 1.0 / w))
+            net.set(uv.inputs['Y'], net.math('SUBTRACT', 1.0, net.math('MULTIPLY', pv, 1.0 / h)))
             tex = net.node('ShaderNodeTexImage')
             tex.image = pic
             tex.extension = 'CLIP'
@@ -291,11 +340,14 @@ def _wear_network(m, span, axis, projections=(), present=WEAR):
             here = cmp.outputs[0]
             mask = net.math('MULTIPLY', net.math('MULTIPLY', here, face), tex.outputs['Alpha'])
             color = net.mix(color, tex.outputs['Color'], mask)
-            if p['relief'] > 0:
-                bw = net.node('ShaderNodeRGBToBW')
-                net.set(bw.inputs['Color'], tex.outputs['Color'])
-                height = net.math('ADD', height, net.math('MULTIPLY', net.math('MULTIPLY', bw.outputs['Val'], mask),
-                                                          p['relief']))
+            if p['depth'] > 0:     # height in meters: the fine detail, +-depth/2 around the surface
+                hmap = net.node('ShaderNodeTexImage')
+                hmap.image = p['height']
+                hmap.extension = 'CLIP'
+                hmap.interpolation = 'Cubic'
+                net.set(hmap.inputs['Vector'], uv.outputs['Vector'])
+                hv = net.math('MULTIPLY', net.math('SUBTRACT', hmap.outputs['Color'], 0.5), p['depth'])
+                height = net.math('ADD', height, net.math('MULTIPLY', hv, mask))
 
     def scaled(vec):
         nd = net.node('ShaderNodeVectorMath')
@@ -421,7 +473,7 @@ def _router(net, bsdf, out, color, rough, metal, height, span):
     emit = net.node('ShaderNodeEmission', Strength=1.0)
     values = {'color': color, 'roughness': rough, 'metallic': metal}
     if not isinstance(height, float):
-        bump = net.node('ShaderNodeBump', Strength=1.0, Distance=span * 0.0015)
+        bump = net.node('ShaderNodeBump', Strength=1.0, Distance=1.0)     # the height is in meters
         net.set(bump.inputs['Height'], height)
         net.set(bsdf.inputs['Normal'], bump.outputs['Normal'])
 

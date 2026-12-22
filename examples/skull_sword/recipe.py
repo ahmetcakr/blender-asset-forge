@@ -37,7 +37,7 @@ def build(ctx):
     z_top = Z(640)
     blade = m.blade(out, thickness=lambda u, v: 0.004 + 0.009 * min(1.0, v / 0.5),
                     edge=0.012, color='#7c7e80', edge_color='#a4a7aa')
-    blade.material('metal').project(relief=1.0, sides='both').wear(scratches=0.4, brushed=0.5)
+    blade.material('metal').project(depth=0.0015, sides='both').wear(scratches=0.4, brushed=0.5)
 
     # guard (claw wings and horns), iron
     g_out = [o for o in f.trace('light', threshold=0.10, region=((55, 424), (535, 655)), blur=4,

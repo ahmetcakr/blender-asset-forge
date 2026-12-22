@@ -193,7 +193,12 @@ def build(ctx):
 def describe(r):
     """forge analyze's result as short text, for people and agents."""
     o, li = r['object'], r['lighting']
-    lines = [f'picture {r["image"]["width"]} x {r["image"]["height"]} px, background {r["background"]}',
+    lines = []
+    if r.get('upright'):
+        u = r['upright']
+        lines.append(f'straightened: the object leaned {u["tilt_was_deg"]} deg, turned {u["turned_deg"]} deg into '
+                     f'{os.path.basename(u["image"])}; every pixel below refers to that picture')
+    lines += [f'picture {r["image"]["width"]} x {r["image"]["height"]} px, background {r["background"]}',
              f'object box {o["box_px"]} ({o["size_px"][0]} x {o["size_px"][1]} px), {o["axis"]}, '
              f'tilt {o["tilt_deg"]} deg, aspect {o["aspect"]}:1',
              f'lighting: left-right {li["left_minus_right"]:+}, top-bottom {li["top_minus_bottom"]:+}, '
@@ -292,6 +297,10 @@ def _main(argv=None):
     an.add_argument('input', help='a .png, .jpg or .webp picture')
     an.add_argument('-o', '--out', help='also write the result as JSON here')
     an.add_argument('--image', metavar='PNG', help='write a copy of the picture with the bands numbered')
+    an.add_argument('--upright', metavar='PNG',
+                    help='where to write the straightened copy when the object leans '
+                         '(default: <picture name>_upright.png next to the picture)')
+    an.add_argument('--no-upright', action='store_true', help='measure the picture as it is, even when the object leans')
 
     def look_opts(sp, size):
         sp.add_argument('--size', type=int, default=size, help=f'height in pixels (default {size})')
@@ -406,6 +415,9 @@ def _main(argv=None):
         args.update(input=os.path.abspath(a.input))
         if a.image:
             args['image'] = os.path.abspath(a.image)
+        if not a.no_upright:
+            args['upright'] = os.path.abspath(a.upright or os.path.join(
+                os.path.dirname(os.path.abspath(a.input)), f'{stem(a.input)}_upright.png'))
         res = run(args, a.blender, a.verbose)
         if a.out:
             with open(a.out, 'w', encoding='utf-8') as fh:

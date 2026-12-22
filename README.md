@@ -26,8 +26,9 @@ without opening Blender:
   metal, rust, grime, worn corners and wood grain into textures inside the .glb (Cycles, about 10–40 s per build;
   `--draft` for quick tries).
 - **pictures**: `part.project(px=, to=)` lays the reference picture onto the model's front and bakes
-  it into the texture, with an optional engraved relief: emblems, filigree and symbols that
-  geometry cannot hold.
+  it into the texture, with optional depth that turns carving and embossing into relief lit from
+  every side: emblems, runes, filigree and symbols that geometry cannot hold. `forge analyze`
+  finds which parts of a picture are carved, and which are drawn turned.
 - **picture analysis**: `forge analyze` measures a reference before modeling: the object cut into
   bands along its axis (where its width or color changes), sizes in pixels, colors, symmetry, lines
   of studs or rivets, and which dark halves are light and shade. The web app runs it on every new

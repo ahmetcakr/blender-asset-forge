@@ -130,7 +130,19 @@ class App:
             if project.read_recipe() is None:
                 raise engines.EngineError('The agent finished without writing a recipe.')
             # Build once more ourselves: the viewer and stats always match recipe.py.
-            engines.build(project, self.blender)
+            res = engines.build(project, self.blender)
+            failed = engines.failed_checks(res)
+            if failed and not job.cancelled:
+                # The agent may have stopped on an older build or misread it: it fixes what fails, once.
+                project.say('agent', answer or 'Done.')
+                progress(f'The final build fails {len(failed)} check{"s" if len(failed) > 1 else ""}: '
+                         'asking the agent to fix it')
+                answer = engines.run(project, engines.fix_message(failed), acct, progress, job, self.blender)
+                res = engines.build(project, self.blender)
+                failed = engines.failed_checks(res)
+                if failed:
+                    answer = (answer or 'Done.') + '\n\nStill failing: ' + '; '.join(
+                        f'{c["rule"]} ({c.get("detail") or c.get("value")})' for c in failed)
             project.update(turn_account=acct.id, turn_agent=acct.name)
             project.say('agent', answer or 'Done.')
         self.start(project, 'Generating' if first else 'Updating', fn)

@@ -144,6 +144,41 @@ class ApiEngineTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(project.path('analysis.json')))
         self.assertTrue(project.detail()['has_bands'])
 
+    def test_a_leaning_reference_is_turned_upright_for_the_agent(self):
+        import math
+        import struct
+        import zlib
+        from blender_asset_forge.ui import engines, prompt
+        project = self.store.create('pole', 'image')
+
+        def write(lean):   # a pole 8 x 100 px with a wide top, leaning `lean` degrees
+            c, s = math.cos(math.radians(lean)), math.sin(math.radians(lean))
+            rows = []
+            for y in range(140):
+                row = b''
+                for x in range(140):
+                    dx, dy = x - 70, 70 - y
+                    u, v = c * dx - s * dy, s * dx + c * dy
+                    on = (abs(u) < 4 and abs(v) < 50) or (abs(u) < 12 and 35 <= v < 50)
+                    row += bytes((200, 200, 200, 255)) if on else bytes((0, 0, 0, 0))
+                rows.append(bytes([0]) + row)
+            chunk = lambda k, d: struct.pack('>I', len(d)) + k + d + struct.pack('>I', zlib.crc32(k + d))  # noqa: E731
+            with open(project.path('reference.png'), 'wb') as fh:
+                fh.write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 140, 140, 8, 6, 0, 0, 0))
+                         + chunk(b'IDAT', zlib.compress(b''.join(rows))) + chunk(b'IEND', b''))
+
+        write(25)
+        text = engines.analyze(project)
+        self.assertIn('straightened', text)
+        self.assertIn('reference_upright.png', text)
+        self.assertEqual(project.picture(), 'reference_upright.png')
+        self.assertIn('reference_upright.png', prompt.system_prompt('cli', project.picture()))
+        # an upright picture later: the old straightened copy goes, the agent gets the reference
+        write(0)
+        text = engines.analyze(project)
+        self.assertNotIn('straightened', text)
+        self.assertEqual(project.picture(), 'reference.png')
+
     def test_bad_recipe_returns_an_error_result(self):
         from blender_asset_forge.ui import engines
         project = self.store.create('bad', 'image')
@@ -354,6 +389,42 @@ class ServerTest(unittest.TestCase):
             text = fh.read()
         self.assertIn('Agent: Made it red.', text)
         self.assertTrue(text.endswith('The user now says:\n\nThanks.'), text[-80:])
+
+    def test_a_failed_final_build_goes_back_to_the_agent(self):
+        # An agent that breaks the triangle budget and says it is fine; asked again, it fixes it.
+        agent = fake_cli("""
+            import json, re, sys
+            text = sys.stdin.read()
+            with open('prompts.txt', 'a', encoding='utf-8') as fh:
+                fh.write(text + '\\n=====\\n')
+            recipe = open('recipe.py', encoding='utf-8').read()
+            fixing = 'fails these checks' in text
+            recipe = re.sub(r"'tris': \\d+", "'tris': 5000" if fixing else "'tris': 10", recipe)
+            open('recipe.py', 'w', encoding='utf-8').write(recipe)
+            said = 'Raised the budget back.' if fixing else 'All checks pass.'
+            print(json.dumps({'type': 'thread.started', 'thread_id': 'th-9'}))
+            print(json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message', 'text': said}}))
+        """)
+        a = self.app.accounts.add({'provider': 'openai', 'method': 'login', 'path': agent})
+        with open(CONE, 'rb') as fh:
+            data = base64.b64encode(fh.read()).decode()
+        _, p = self.json('POST', '/api/projects/open', {'name': 'traffic_cone.py', 'data': data})
+        pid = p['id']
+        self.wait_idle(pid)
+        project = self.app.store.get(pid)
+        self.json('POST', f'/api/projects/{pid}/account', {'account': a.id})
+        status, d = self.json('POST', f'/api/projects/{pid}/message', {'text': 'Make it.'})
+        self.assertEqual(status, 200, d)
+        d = self.wait_idle(pid)
+        self.assertEqual(d['status'], 'idle', d['chat'][-3:])
+        with open(project.path('prompts.txt'), encoding='utf-8') as fh:
+            prompts = fh.read().split('\n=====\n')
+        self.assertIn('fails these checks', prompts[1])
+        self.assertIn('- tris:', prompts[1])
+        self.assertTrue(all(c['ok'] for c in project.meta['checks']), project.meta['checks'])
+        texts = [e['text'] for e in d['chat']]
+        self.assertTrue(any('asking the agent to fix it' in t for t in texts), texts)
+        self.assertEqual(texts[-1], 'Raised the budget back.')
 
     def test_open_model_file(self):
         glb = os.path.join(tempfile.mkdtemp(), 'cone.glb')
