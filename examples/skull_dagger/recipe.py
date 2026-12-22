@@ -54,7 +54,7 @@ def build(ctx):
                      detail_size=0.008)
     helm.material('metal').wear(dirt=0.4, edges=0.5, scratches=0.2)
     # no user note: a skull helm reads the same from behind, so the face goes on both sides
-    helm.project(sides='both', relief=1.0)
+    helm.project(sides='both', depth=0.0015)
 
     # spikes: 2 per side, 4 on top
     sp = []
@@ -87,7 +87,7 @@ def build(ctx):
     # engraving no longer shows through as dark holes on the back
     guard = m.inflate(g_o, 0.018, back=0.018, profile='flat', rim=0.004, color=METAL)
     guard.material('metal').wear(dirt=0.3, edges=0.5)
-    guard.project(sides='both', relief=1.0)
+    guard.project(sides='both', depth=0.0015)
 
     # --- grip ---
     r = 35 * S
@@ -105,7 +105,7 @@ def build(ctx):
     # --- pommel ---
     pc = Z(90)
     pom = m.cylinder(50 * S, 0.014, at=(0, 0, pc), axis='Y', segments=24, color=METAL)
-    pom.bevel(0.002).material('metal').project(sides='both', relief=1.0).wear(edges=0.5, dirt=0.3)
+    pom.bevel(0.002).material('metal').project(sides='both', depth=0.0015).wear(edges=0.5, dirt=0.3)
     m.cylinder(0.009, 0.012, at=(0, 0, Z(140)), anchor='base', segments=10, color=METAL).material('metal')
 
     m.weather(ctx.rng, edge_wear=0.06, cavity=0.3, ground_ao=0.0, face_jitter=0.02)

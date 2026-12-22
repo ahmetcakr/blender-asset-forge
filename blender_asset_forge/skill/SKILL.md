@@ -120,6 +120,9 @@ the rest render flat with outlines. Check:
   projected detail matters: engravings, teeth and emblems blur into mud at 512.
 - Emblems, engravings, filigree and symbols come from `part.project(...)` with the reference, not
   from boxes. A front-view picture shows reliefs: keep decorations shallow so the picture fits.
+  Carved or embossed ones get `depth=` (m) so they are lit as relief, not paint. Build parts
+  square; a flat-faced part drawn turned or in perspective gets `fit=True`, which presses its own
+  face in the picture square onto it (`forge analyze` notes relief and turned bands).
 - A reference with a watermark (text or a logo across it, a checkerboard painted in as fake
   transparency): say so in one line and go on as usual; the marks will show where it is projected.
 - Never lower a check's limit (`budget['match']`, `budget['flat']`) to pass it: a failing check
@@ -128,6 +131,8 @@ the rest render flat with outlines. Check:
 - Read the build's notes (what build() printed, the engine's warnings) as part of the report.
 - Before modeling from a picture, run `forge analyze` on it and write down every part, top to
   bottom: form, material, ornament with counts, connections, size. Count repeated things.
+  When the object leans, analyze turns it upright into `<picture>_upright.png` and measures that:
+  model from that copy and set it as `META['reference']['image']`, so engravings can be projected.
 - Set the picture-to-model mapping once in `META['reference']`. A detail is either projected, or
   traced with `f.trace(...)` and extruded (then projected on top); never model it by guessing,
   or the picture shows it twice. Read the preview's last column and `stats.match`.
@@ -144,7 +149,7 @@ the rest render flat with outlines. Check:
 forge build RECIPE [-o OUT.glb] [--preview [PNG]] [--seed N] [--param k=v]... [--size PX] [--no-human] [--look auto|pbr|flat]
 forge preview RECIPE|MODEL [-o PNG]       # also works on .glb .gltf .fbx .obj from anywhere
 forge inspect RECIPE|MODEL                # size, tris, materials, bones, weights, animations, images
-forge analyze PICTURE [--image PNG]       # a reference measured: bands, px sizes, colors, studs, light
+forge analyze PICTURE [--image PNG] [--upright PNG | --no-upright]   # a reference measured: bands, px sizes, colors, studs, light; a leaning object turned upright
 forge check MODEL [--tris N] [--x|--y|--z MIN:MAX] [--bones N] [--materials N] [--origin base]
 forge new NAME [--dir DIR]
 forge render INPUT... -o PNG [--size PX] [--width PX] [--engine eevee|cycles] [--backdrop dark|light|warm]

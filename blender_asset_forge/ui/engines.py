@@ -23,7 +23,7 @@ import threading
 
 from .. import cli
 from . import accounts, prompt
-from .store import IMAGE_TYPES
+from .store import IMAGE_TYPES, UPRIGHT
 
 MAX_API_TURNS = 14
 
@@ -48,6 +48,19 @@ def build(project, blender=None, draft=False):
     return res
 
 
+def failed_checks(res):
+    return [c for c in res.get('checks', []) if not c.get('ok')]
+
+
+def fix_message(failed):
+    """What the agent hears when the app's own final build of recipe.py fails checks."""
+    lines = [f'- {c["rule"]}: {c.get("detail") or c.get("value")} (limit: {c.get("limit")})' for c in failed]
+    return ('The app built recipe.py once more after you finished, and that build fails these checks:\n'
+            + '\n'.join(lines)
+            + '\n\nFix recipe.py so every check passes, build it again and look at the result. Then say in '
+              'one or two lines what you changed. Do not lower a limit to pass a check.')
+
+
 def analyze(project, blender=None):
     """Measure the reference picture: writes analysis.json and analysis.png, returns the text
     for the agent, or None when the picture cannot be measured (a busy background)."""
@@ -55,8 +68,10 @@ def analyze(project, blender=None):
     if not ref:
         return None
     try:
+        if os.path.isfile(project.path(UPRIGHT)):
+            os.remove(project.path(UPRIGHT))   # from an earlier picture: analyze writes it again if needed
         res = cli.run({'cmd': 'analyze', 'input': project.path(ref), 'image': project.path('analysis.png'),
-                       'seed': None, 'params': {}}, blender)
+                       'upright': project.path(UPRIGHT), 'seed': None, 'params': {}}, blender)
     except cli.ForgeError:
         return None
     with open(project.path('analysis.json'), 'w', encoding='utf-8') as fh:
@@ -228,8 +243,8 @@ def run_api(project, text, acct, on_progress, job, blender=None, client=None):
     except (OSError, ValueError):
         messages = []
     content = []
-    if not messages and project.reference():
-        content.append(_image_block(project.path(project.reference())))
+    if not messages and project.picture():
+        content.append(_image_block(project.path(project.picture())))
         if os.path.isfile(project.path('analysis.png')):
             content.append({'type': 'text', 'text': 'The same picture with the measured bands numbered:'})
             content.append(_image_block(project.path('analysis.png')))
@@ -417,8 +432,8 @@ def run_openai(project, text, acct, on_progress, job, blender=None, post=None):
     if not messages:
         messages.append({'role': 'system', 'content': prompt.system_prompt('api', vision=vision)})
         content = []
-        if project.reference():
-            content.append(_picture(project.path(project.reference())))
+        if project.picture():
+            content.append(_picture(project.path(project.picture())))
             if os.path.isfile(project.path('analysis.png')):
                 content.append({'type': 'text', 'text': 'The same picture with the measured bands numbered:'})
                 content.append(_picture(project.path('analysis.png')))
@@ -516,7 +531,7 @@ SYSTEM_FILE = '.forge-instructions.md'   # Claude Code's added system prompt
 
 def _write_instructions(project, filename):
     with open(project.path(filename), 'w', encoding='utf-8') as fh:
-        fh.write(prompt.system_prompt('cli', project.reference()))
+        fh.write(prompt.system_prompt('cli', project.picture()))
 
 
 def _stream(cmd, project, job, env=None, stdin_text=None):
@@ -631,8 +646,8 @@ def run_codex_cli(project, text, acct, on_progress, job):
     cmd += ['--json', '--skip-git-repo-check']
     if acct.model:
         cmd += ['--model', acct.model]
-    if not thread and project.reference():
-        cmd.append('--image=' + project.path(project.reference()))
+    if not thread and project.picture():
+        cmd.append('--image=' + project.path(project.picture()))
     cmd.append('-')   # the prompt comes on stdin (see run_claude_code)
     said, failed = '', None
     for ev in _stream(cmd, project, job, stdin_text=text):
@@ -704,7 +719,7 @@ def handoff(project, before, text):
     talk = '\n\n'.join(lines)
     if len(talk) > HANDOFF_CHARS:
         talk = '[earlier messages left out]\n\n' + talk[-HANDOFF_CHARS:]
-    files = [f for f in ('recipe.py', 'analysis.md', 'analysis.json', 'analysis.png', 'preview.png')
+    files = [f for f in ('recipe.py', 'analysis.md', 'analysis.json', 'analysis.png', UPRIGHT, 'preview.png')
              if os.path.isfile(project.path(f))]
     if project.meta.get('kind') == 'image':
         task = prompt.first_message(project.meta.get('description', '')).replace(

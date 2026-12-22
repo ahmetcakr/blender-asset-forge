@@ -95,7 +95,7 @@ All return the part, so calls chain: `m.box(...).rotate((0, 0, 15)).jitter(0.005
 | `paint(color)` | flat color |
 | `material(kind, glow=None, strength=3.0)` | surface kind of the part's faces; see Surfaces below |
 | `wear(scratches=0, brushed=0, rust=0, dirt=0, edges=0, grain=0)` | wear baked into textures (each 0..1); see Wear below |
-| `project(px=None, to=None, image=None, sides='front', facing=0.3, relief=0.0)` | lay a picture (default: the reference next to the recipe) onto the faces looking to the front; see Pictures below |
+| `project(px=None, to=None, image=None, sides='front', facing=0.3, depth=0, angle=0, fit=False)` | lay a picture (default: the reference next to the recipe) onto the faces looking to the front; `depth` (m) makes its carving and embossing real relief in the normal map, `fit=True` presses the part's own face in the picture square onto it, `angle` turns a part drawn turned; see Pictures below |
 | `gradient(start, end, axis='Z')` | color ramp along an axis |
 | `cut(at, normal=(0, 0, 1))` | slice with a plane, adding an edge loop: then `paint_where(..., per='face')` paints a straight border (hems, cuffs, stripes, waterlines) |
 | `paint_where(color, test, per='corner')` | paint where `test(Vector) -> bool`: collars, cuffs, belts, soles, hairlines. `per='face'` for crisp blocky borders |
@@ -277,12 +277,22 @@ def P(x, y):                             # picture pixel -> model (X, Z), tip of
 
 META = {..., 'reference': {'px': ((0, 0), (900, 1200)), 'to': (P(0, 0), P(900, 1200))}}
 
-m.all.project(relief=1.0)                                                          # whole picture, whole model
+m.all.project(depth=0.002)                                                         # whole picture, whole model
 skull.project(px=((360, 300), (560, 600)), to=(P(360, 300), P(560, 600)))         # or its own mapping
 ```
 
 `META['reference']` takes `px`, `to` and an optional `image` (default: the reference.* next to
 the recipe).
+
+A projection maps the picture's upright rectangle onto the model, so the object must stand
+straight in the picture. When it leans (a spear drawn diagonally), `forge analyze` writes a
+straightened copy, `<picture>_upright.png` (`reference_upright.png` in the web app), and measures
+that instead: its pixels are the ones to use. Build the object as it stands there and name the copy
+in `META['reference']`:
+
+```python
+META = {..., 'reference': {'image': 'reference_upright.png', 'px': ..., 'to': ...}}
+```
 
 ### Shapes cut from the picture: `f.trace()`
 
@@ -321,8 +331,19 @@ only). Move or reshape what is red or blue.
 
 - The picture's background never lands on the model: a transparent one masks itself, and a flat
   color or a checkerboard painted in as fake transparency is cut away from the border in.
-- `relief` (0.5–2) also bakes the picture's dark lines as engraved into a normal map, so they
-  catch the light.
+- `depth` (m) turns the picture's carving and embossing into relief: its fine light-dark detail
+  becomes height (lighter rises, darker sinks; the photo's broad shading is left out), baked into
+  a normal map, so runes, filigree and engraved frames catch the light from every side instead of
+  looking painted. About 0.001–0.004 on a part 10 cm across; scale it with the part. `forge analyze`
+  notes which bands show such detail. (`relief=1` from older recipes is `depth=0.0015`.)
+- `fit=True` presses a flat-faced part's own face in the picture square onto the part, however
+  the picture draws it: turned, skewed by perspective, or a little off the mapping. Around where
+  the part lies in the picture, the picture's outline gives its four sides (a side where a
+  neighbor joins keeps the mapping's edge), and that piece of picture is stretched onto the part's
+  front, so its frame and pattern run along the part's edges. Use it for blocks, plaques, shields,
+  books; not for round parts or parts whose outline is hidden all round. Build the part square.
+- `angle` (degrees, counterclockwise on screen) is for a part drawn turned whose outline is hidden:
+  the picture is turned back by it around the part's middle. `forge analyze` notes turned bands.
 - Model a front-view object so the projection fits: the parts sit where the picture shows them, and
   reliefs stay shallow (about a third as deep as wide) with a broad front. Deep sides get stretched
   picture; paint them and let `facing` (0..1, default 0.3) fade the projection there.

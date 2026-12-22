@@ -192,7 +192,7 @@ def cmd_doctor(a):
 
 def cmd_analyze(a):
     reference.configure(os.path.dirname(a['input']), None)
-    return analyze.analyze(a['input'], a.get('image'))
+    return analyze.analyze(a['input'], a.get('image'), a.get('upright'))
 
 
 def cmd_render(a):

@@ -8,6 +8,7 @@ picture numbers the bands. The agent turns this into the written analysis and th
 """
 
 import math
+import os
 
 import bpy
 import numpy as np
@@ -190,7 +191,164 @@ def _draw_number(img, n, x, y, scale, color):
 
 # ---------------------------------------------------------------- main
 
-def analyze(path, out_png=None):
+RELIEF_DETAIL = 0.05        # fine light-dark detail above this, inside a band: carved, embossed or ornamented
+RELIEF_STRONG = 0.09
+BAND_TURN_FILL = 0.75       # share of its tightest rectangle a band must fill to read as turned
+BAND_TURN_MIN_DEG = 2.0     # a band turned against the axis by this much or more (and at most 20) is noted
+
+STRAIGHTEN_MIN_DEG = 2.0    # a smaller lean is left alone
+STRAIGHTEN_MIN_ELONGATION = 1.5   # long side : short side of the silhouette; rounder things have no axis
+VERTICAL_UP_TO_DEG = 60.0   # a lean up to this goes upright, more lies down
+
+
+def long_axis(mask):
+    """(tilt, elongation, area) of the tightest rectangle around the object: tilt in degrees as in
+    the result (0 = upright, + leans left at the top), elongation its long side : short side, area in px. Unlike the
+    spread of the pixels, a lopsided object (an axe, a single-edged blade) standing straight reads as
+    straight here."""
+    ys = np.nonzero(mask.any(1))[0]
+    first = mask[ys].argmax(1)
+    last = mask.shape[1] - mask[ys, ::-1].argmax(1)
+    pts = [(x, y + dy) for y, a, b in zip(ys, first, last) for x in (a, b) for dy in (0, 1)]
+    hull = np.array(reference._hull(pts))
+    best = None
+    for i in range(len(hull)):
+        e = hull[(i + 1) % len(hull)] - hull[i]
+        n = math.hypot(*e)
+        if n < 1e-9:
+            continue
+        u = e / n
+        v = np.array((-u[1], u[0]))
+        a, b = hull @ u, hull @ v
+        la, lb = a.max() - a.min(), b.max() - b.min()
+        if best is None or la * lb < best[0] - 1e-6:
+            best = (la * lb, u if la >= lb else v, max(la, lb) / max(min(la, lb), 1e-9))
+    if best is None:
+        return 0.0, 1.0, 0.0
+    area, d, elongation = best
+    tilt = math.degrees(math.atan2(d[0], d[1]))
+    if tilt > 90:
+        tilt -= 180
+    if tilt < -90:
+        tilt += 180
+    return tilt, elongation, area
+
+
+def _shaft_lean(xs, ys, turn):
+    """After turning the object's pixels by `turn` degrees, how far its slim part (a shaft, a haft,
+    a blade) still leans, in degrees: a line fitted through the middle of its slimmest rows."""
+    c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+    rx = c * xs - s * ys
+    ry = np.round(s * xs + c * ys).astype(np.int64)
+    ry -= ry.min()
+    lo = np.full(ry.max() + 1, np.inf)
+    hi = np.full(ry.max() + 1, -np.inf)
+    np.minimum.at(lo, ry, rx)
+    np.maximum.at(hi, ry, rx)
+    rows = np.nonzero(np.isfinite(lo))[0]
+    width = hi[rows] - lo[rows]
+    slim = rows[width <= np.percentile(width, 40)]
+    if len(slim) < 10 or slim.max() - slim.min() < 0.3 * len(lo):
+        return 0.0
+    k = np.polyfit(slim, (lo[slim] + hi[slim]) / 2, 1)[0]
+    return math.degrees(math.atan(k))
+
+
+def fine_detail(lum, mask, length):
+    """How much small-scale light and dark the surface shows, per pixel: luminance minus its local
+    average over a few pixels, away from the outline. Smooth shading (a lit cylinder) stays near 0;
+    engraving, embossing, ornament, hammered or pitted metal rise, and so do small turned rings.
+    Returns (detail, inside)."""
+    r = max(1.5, length / 500)
+    m = mask.astype(np.float32)
+    low = reference._blur(lum * m, r) / np.maximum(reference._blur(m, r), 1e-6)
+    inside = reference._blur(m, r + 3) > 0.999
+    return np.abs(lum - low) * m, inside
+
+
+def _band_detail(detail, inside, widths):
+    """The band's fine detail (75th percentile), or None when it is too thin to tell."""
+    v = detail[inside]
+    if len(v) < 40 or float(np.mean(widths)) < 15:
+        return None
+    return round(float(np.percentile(v, 75)), 3)
+
+
+def _band_turn(sub):
+    """Degrees a band's own long side is turned against the object's axis (or across it), when it is
+    clearly elongated and turned a little: a hammer head drawn not quite square to its haft."""
+    if sub.sum() < 50:
+        return 0.0
+    tilt, elongation, area = long_axis(sub)
+    if elongation < 1.5 or sub.sum() < BAND_TURN_FILL * area:   # only boxy parts: a diamond is not turned
+        return 0.0
+    dev = tilt if abs(tilt) <= 45 else tilt - math.copysign(90.0, tilt)
+    return round(dev, 1) if BAND_TURN_MIN_DEG <= abs(dev) <= 20 else 0.0
+
+
+def straighten_angle(tilt, elongation):
+    """Degrees to turn the picture (clockwise on screen) so the object's long axis is upright, or
+    level when it lies more than VERTICAL_UP_TO_DEG over; 0 when it is straight enough or round.
+    A diagonal object (a weapon drawn at 45 degrees) goes upright: that is how it is built."""
+    if elongation < STRAIGHTEN_MIN_ELONGATION:
+        return 0.0
+    turn = tilt if abs(tilt) <= VERTICAL_UP_TO_DEG else tilt - math.copysign(90.0, tilt)
+    return 0.0 if abs(turn) < STRAIGHTEN_MIN_DEG else turn
+
+
+def rotate_picture(a, mask, turn, background, margin=0.04):
+    """The picture turned by `turn` degrees (clockwise on screen) around the object's center, cut to
+    the object with a small margin. Bilinear, on premultiplied alpha so edges keep no dark fringe.
+    Corners the source does not cover are transparent, or the background color when it has one."""
+    H, W = a.shape[:2]
+    ys, xs = np.nonzero(mask)
+    cx, cy = float(xs.mean()), float(ys.mean())
+    c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+    # where the object lands, to size the new picture
+    rx = c * (xs - cx) - s * (ys - cy)
+    ry = s * (xs - cx) + c * (ys - cy)
+    pad = margin * max(rx.max() - rx.min(), ry.max() - ry.min())
+    x0, x1 = rx.min() - pad, rx.max() + pad
+    y0, y1 = ry.min() - pad, ry.max() + pad
+    w, h = int(math.ceil(x1 - x0)) + 1, int(math.ceil(y1 - y0)) + 1
+    gx, gy = np.meshgrid(np.arange(w, dtype=np.float64) + x0, np.arange(h, dtype=np.float64) + y0)
+    # back from the new picture into the old one: turn by -turn
+    sx = c * gx + s * gy + cx
+    sy = -s * gx + c * gy + cy
+    pre = a.copy()
+    pre[..., :3] *= pre[..., 3:4]
+    inside = (sx >= 0) & (sx <= W - 1) & (sy >= 0) & (sy <= H - 1)
+    sx, sy = np.clip(sx, 0, W - 1), np.clip(sy, 0, H - 1)
+    ix, iy = np.minimum(sx.astype(np.int64), W - 2), np.minimum(sy.astype(np.int64), H - 2)
+    fx, fy = (sx - ix)[..., None], (sy - iy)[..., None]
+    out = (pre[iy, ix] * (1 - fx) * (1 - fy) + pre[iy, ix + 1] * fx * (1 - fy)
+           + pre[iy + 1, ix] * (1 - fx) * fy + pre[iy + 1, ix + 1] * fx * fy)
+    out[~inside] = 0
+    if background is not None:   # an opaque picture stays opaque: fill the corners with its background
+        fill = np.array([*background[:3], 1.0], dtype=np.float32)
+        out = out + fill * (1 - out[..., 3:4])
+    alpha = out[..., 3:4]
+    out[..., :3] = np.where(alpha > 1e-6, out[..., :3] / np.maximum(alpha, 1e-6), 0)
+    return out.astype(np.float32)
+
+
+def save_png(rgba, path, name='forge_picture'):
+    """Write an RGBA float array (row 0 at the top) as a PNG."""
+    h, w = rgba.shape[:2]
+    im = bpy.data.images.new(name, w, h, alpha=True)
+    try:
+        im.pixels.foreach_set(np.ascontiguousarray(rgba[::-1]).ravel())
+        im.filepath_raw = path
+        im.file_format = 'PNG'
+        im.save()
+    finally:
+        bpy.data.images.remove(im)
+
+
+def analyze(path, out_png=None, upright=None):
+    """Measure a reference picture. When the object is long and drawn at an angle and `upright` names
+    a file, a straightened copy is written there and measured instead: every pixel in the result
+    then refers to that copy, which is the picture to project and trace from."""
     a = reference.pixels(path)
     H, W = a.shape[:2]
     rgb, alpha = a[..., :3], a[..., 3]
@@ -212,11 +370,32 @@ def analyze(path, out_png=None):
     cov = np.cov(np.stack([xs - cx, ys - cy]))
     ev, evec = np.linalg.eigh(cov)
     major = evec[:, 1]
-    tilt = math.degrees(math.atan2(major[0], major[1]))   # 0 = vertical, + leans right at the top
+    tilt = math.degrees(math.atan2(major[0], major[1]))   # 0 = vertical, + leans left at the top
     if tilt > 90:
         tilt -= 180
     if tilt < -90:
         tilt += 180
+    lean, elongation, _ = long_axis(mask)
+    turn = straighten_angle(lean, elongation)
+    if turn:   # the rectangle finds the axis to a few degrees; the slim part's own line is exact
+        level = abs(turn - lean) > 45
+        for _ in range(2):   # measured with the long axis upright, whichever way it ends up
+            lean += _shaft_lean(xs.astype(np.float64), ys.astype(np.float64), lean)
+        turn = lean - math.copysign(90.0, lean) if level else lean
+        if abs(turn) < STRAIGHTEN_MIN_DEG:   # straight after all: a turned head fooled the rectangle
+            turn = 0.0
+    if upright and turn:
+        save_png(rotate_picture(a, mask, turn, bg), upright)
+        reference._cache.pop(upright, None)
+        result = analyze(upright, out_png)
+        result['upright'] = {'image': upright, 'turned_deg': round(turn, 1), 'tilt_was_deg': round(lean, 1),
+                             'original': path}
+        result['notes'].insert(0, f'The object leaned {round(lean, 1)} degrees in the picture, so it was turned '
+                                  f'upright{" (lying level)" if level else ""} into '
+                                  f'{os.path.basename(upright)}. Every pixel here refers to that file: set '
+                                  f"META['reference'] = {{'image': '{os.path.basename(upright)}', 'px': ..., 'to': ...}} "
+                                  'so project(), f.trace() and the overlay check use it.')
+        return result
     vertical = (by1 - by0) >= (bx1 - bx0)
 
     lum = rgb @ LUMA
@@ -258,6 +437,7 @@ def analyze(path, out_png=None):
         elif t > t0:
             tone[t - t0] = tone[t - t0 - 1]
     cuts = _bands(w, t1 - t0, tone)
+    detail, inside = fine_detail(L, m, max(t1 - t0, 1))
     bands = []
     for i in range(len(cuts) - 1):
         s0, s1 = t0 + cuts[i], t0 + cuts[i + 1]
@@ -289,6 +469,8 @@ def analyze(path, out_png=None):
             'highlights': round(float((bl > 0.88).mean()), 3),
             'symmetry': round(sym, 2),
             'left_minus_right': round(float(lh.mean() - rh.mean()), 2) if len(lh) and len(rh) else 0,
+            'fine_detail': _band_detail(detail[s0:s1], inside[s0:s1], ww),
+            'turned_deg': _band_turn(sub),
         }
         # small spots: rivets, studs, gems (bright) and holes, sockets (dark)
         region = np.zeros_like(sub)
@@ -353,6 +535,20 @@ def _notes(r):
             notes.append(f'Band {b["n"]}: the {side} side is {abs(b["left_minus_right"]):.2f} darker. On metal that is '
                          'usually a ridge or bevel turned away from the light (a diamond or fullered blade), '
                          'not a second paint color.')
+        fd = b.get('fine_detail')
+        if fd is not None and fd >= RELIEF_DETAIL:
+            notes.append(f'Band {b["n"]}: {"strong" if fd >= RELIEF_STRONG else "fine"} surface detail ({fd}): '
+                         'look at it. Engraving, embossing, runes, ornament or hammered metal are relief, not flat '
+                         'paint: project the picture onto it with depth (part.project(..., depth='
+                         f'{0.003 if fd >= RELIEF_STRONG else 0.0015}) on a part about 10 cm across; scale it with the '
+                         'part), so it is lit as grooves and raised edges. Rings and ridges you model as geometry '
+                         'need no depth.')
+        if b.get('turned_deg'):
+            notes.append(f'Band {b["n"]} is drawn turned about {b["turned_deg"]} degrees against the object\'s axis '
+                         '(the artist\'s hand or perspective; its parts may be skewed each their own way). Build '
+                         'its parts square and project each flat-faced one with fit=True, which presses that '
+                         'part\'s own outline in the picture square onto it. For a part whose outline is hidden, '
+                         f'angle={b["turned_deg"]} turns the picture back instead.')
         row = (b.get('bright_spots') or {}).get('row')
         if row:
             notes.append(f'Band {b["n"]}: {row["count"]} bright spots of about {row["size_px"]} px in a line, '
