@@ -466,6 +466,58 @@ class ForgeTest(unittest.TestCase):
         self.assertTrue(any('Band 1: strong surface detail' in n for n in r['notes']), r['notes'])
         self.assertTrue(any('angle=5' in n for n in r['notes']), r['notes'])
 
+    def test_ragged_and_overlap_checks(self):
+        """A guard traced from a region that runs down into the blade fails 'overlap' (its straight
+        cut stands in front of the blade), regions that meet pass; a saw-tooth outline fails
+        'ragged'; a blade region that starts below where the blade does fails 'open_cut'.
+        trace(mirror=) fills the side of a blade a shadow ate from the other side."""
+        work = self.out('sword_parts')
+        os.makedirs(work)
+        recipe = os.path.join(work, 'sword_parts.py')
+        with open(os.path.join(ROOT, 'tests', 'recipes', 'sword_parts.py')) as src, open(recipe, 'w') as dst:
+            dst.write(src.read())
+
+        def px(x, y):       # a guard bar (rows 14-21) over a blade (rows 22-77)
+            if 14 <= y <= 21 and 16 <= x <= 63:
+                return (200, 200, 200, 255)
+            if 22 <= y <= 77 and 28 <= x <= 51:
+                return (150, 150, 150, 255)
+            return (0, 0, 0, 0)
+        rows = [bytes([0]) + b''.join(bytes(px(x, y)) for x in range(80)) for y in range(80)]
+        write_png(os.path.join(work, 'sword.png'), 80, 80, b''.join(rows))
+
+        def checks(*params):
+            args = [a for k in params for a in ('--param', k)]
+            _, stdout, _ = forge('--json', 'build', recipe, '-o', self.out('sword.glb'), *args, check=False)
+            return {c['rule']: c for c in json.loads(stdout)['checks']}
+
+        meet = checks()
+        self.assertTrue(meet['overlap']['ok'], meet['overlap'])
+        self.assertTrue(meet['ragged']['ok'], meet['ragged'])
+        self.assertTrue(meet['open_cut']['ok'], meet['open_cut'])
+        short = checks('blade_from=32')       # rows 22-31 of the blade are left out
+        self.assertFalse(short['open_cut']['ok'], short['open_cut'])
+        self.assertIn('picture px', short['open_cut']['detail'])
+        clash = checks('guard_to=40')
+        self.assertFalse(clash['overlap']['ok'], clash['overlap'])
+        self.assertIn('picture px', clash['overlap']['detail'])
+        saw = checks('zigzag=1')
+        self.assertFalse(saw['ragged']['ok'], saw['ragged'])
+        self.assertTrue(saw['overlap']['ok'], saw['overlap'])
+
+        def shade(x, y):    # the same blade with its right half (x 40-51) as dark as the backdrop
+            return (150, 150, 150, 255) if 22 <= y <= 77 and 28 <= x <= 39 else (0, 0, 0, 0)
+        rows = [bytes([0]) + b''.join(bytes(shade(x, y)) for x in range(80)) for y in range(80)]
+        write_png(os.path.join(work, 'shade.png'), 80, 80, b''.join(rows))
+        width = {}
+        for mirror in (0, 1):
+            _, stdout, _ = forge('--json', 'build', recipe, '-o', self.out('shade.glb'),
+                                 '--param', 'shade=1', '--param', f'mirror={mirror}', check=False)
+            b = json.loads(stdout)['stats']['bounds']
+            width[mirror] = b['max'][0] - b['min'][0]
+        self.assertAlmostEqual(width[0], 0.06, delta=0.006)      # 12 px at 0.005 m/px: half a blade
+        self.assertAlmostEqual(width[1], 0.12, delta=0.006)      # 24 px: the whole blade
+
     def test_inflate(self):
         """inflate() swells a traced outline into a closed solid, depth to the front and back to the
         back, with the outline where it was; detail presses the picture's fine relief in (a light
@@ -506,6 +558,25 @@ class ForgeTest(unittest.TestCase):
         rlo, rhi = relief['stats']['bounds']['min'], relief['stats']['bounds']['max']
         self.assertLess(rlo[1], lo[1] - 0.004)                           # the light dot stands out
         self.assertAlmostEqual(rhi[0] - rlo[0], hi[0] - lo[0], delta=0.001)   # the edge stayed
+
+        # carve sinks the picture's dark hollows and raises nothing: the light dot stays flat,
+        # a dark middle (hole.png: the same disc with a dark core) sinks the front's top in
+        def hole(x, y):
+            r2 = (x - 39.5) ** 2 + (y - 39.5) ** 2
+            if r2 > 30 ** 2:
+                return (0, 0, 0, 0)
+            return (30, 30, 30, 255) if r2 < 15 ** 2 else (120, 120, 120, 255)
+        rows = [bytes([0]) + b''.join(bytes(hole(x, y)) for x in range(80)) for y in range(80)]
+        write_png(os.path.join(work, 'hole.png'), 80, 80, b''.join(rows))
+        code, light = build('disc_carve_light.glb', 'carve=0.03')
+        self.assertEqual(code, 0, light['checks'])
+        self.assertAlmostEqual(light['stats']['bounds']['min'][1], lo[1], delta=0.001)
+        code, carved = build('disc_carve.glb', 'carve=0.03', 'image=hole.png')
+        self.assertEqual(code, 0, carved['checks'])
+        clo, chi = carved['stats']['bounds']['min'], carved['stats']['bounds']['max']
+        self.assertGreater(clo[1], lo[1] + 0.005)                        # the dark middle sank
+        self.assertAlmostEqual(chi[1], hi[1], delta=0.001)               # the back stayed
+        self.assertAlmostEqual(chi[0] - clo[0], hi[0] - lo[0], delta=0.001)   # and so did the edge
 
         # a layer over the disc rises from the disc's own front, not from the middle; the back
         # stays as it was and the layer is judged with the disc, not as a flat part of its own
@@ -784,6 +855,53 @@ class ForgeTest(unittest.TestCase):
         code, _, err = forge('build', recipe, '-o', glb, check=False)
         self.assertNotEqual(code, 0)
         self.assertIn('material kind must be one of', err)
+
+    def test_blade_barbs_do_not_fold(self):
+        """Barbs on a blade's edge narrower than two honed bands come out as sharp bevel, not as
+        faces folded over each other: every front triangle faces the front, every back one the back."""
+        recipe = self.out('barbs.py')
+        with open(recipe, 'w') as fh:
+            fh.write(
+                'import forge as f\n'
+                "META = {'origin': 'keep'}\n"
+                'def build(ctx):\n'
+                '    m = f.Mesh()\n'
+                '    side = []\n'
+                '    for i in range(8):            # barbs 6 mm long, 8 mm apart, up a 6 cm wide blade\n'
+                '        z = 0.1 + 0.04 * i\n'
+                '        side += [(0.03, z), (0.036, z + 0.004), (0.03, z + 0.008)]\n'
+                '    right = [(0.0, 0.0)] + side + [(0.03, 0.5), (0.0, 0.55)]\n'
+                '    left = [(-x, z) for x, z in reversed(right[1:-1])]\n'
+                "    m.blade(right + left, thickness=lambda u, v: 0.004 + 0.006 * min(1.0, v / 0.3), edge=0.008)\n"
+                '    return m.done()\n')
+        glb = self.out('barbs.glb')
+        forge('build', recipe, '-o', glb)
+        gltf, binary = read_glb(glb)
+
+        def accessor(i, width, fmt):
+            acc = gltf['accessors'][i]
+            view = gltf['bufferViews'][acc['bufferView']]
+            start = view.get('byteOffset', 0) + acc.get('byteOffset', 0)
+            size = struct.calcsize('<' + fmt)
+            stride = view.get('byteStride', size * width)
+            return [struct.unpack_from('<' + fmt * width, binary, start + k * stride) for k in range(acc['count'])]
+
+        flipped = total = 0
+        for prim in gltf['meshes'][0]['primitives']:
+            pos = accessor(prim['attributes']['POSITION'], 3, 'f')
+            kind = {5121: 'B', 5123: 'H', 5125: 'I'}[gltf['accessors'][prim['indices']]['componentType']]
+            idx = [i[0] for i in accessor(prim['indices'], 1, kind)]
+            for t in range(0, len(idx), 3):
+                a, b, c = (pos[k] for k in idx[t:t + 3])
+                u = [b[k] - a[k] for k in range(3)]
+                v = [c[k] - a[k] for k in range(3)]
+                nz = u[0] * v[1] - u[1] * v[0]                # glTF +Z is the model's front (-Y)
+                cz = (a[2] + b[2] + c[2]) / 3
+                if abs(cz) > 1e-4 and abs(nz) > 1e-12:
+                    total += 1
+                    flipped += (nz > 0) != (cz > 0)
+        self.assertGreater(total, 50)
+        self.assertEqual(flipped, 0, f'{flipped} of {total} triangles face the wrong way')
 
     def test_preview_sheet(self):
         png = self.out('rock.png')

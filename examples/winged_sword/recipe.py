@@ -30,14 +30,17 @@ def build(ctx):
     m = f.Mesh(ctx.name)
 
     # --- blade
-    bl = f.trace('shape', region=((205, 735), (384, 1530)), pick=(294, 1100), blur=2, simplify=3)[0]
+    # From the medallion down: the gold ornament at its top is the blade's own, from the picture.
+    # A separate gold block cut out of that stretch stood in front of the blade with straight sides.
+    # The wing roots touch the blade's flaring top, so a box would take feathers too: keep the trace
+    # within the blade's own shape (read off the picture: a narrow neck flaring to the shoulders).
+    half = [(294, 674), (238, 674), (229, 700), (219, 730), (210, 755), (203, 772), (203, 1534), (294, 1534)]
+    keep = [P(x, y) for x, y in half] + [P(588 - x, y) for x, y in reversed(half[1:-1])]
+    bl = f.trace('shape', region=((200, 670), (388, 1534)), pick=(294, 1100), blur=2, simplify=3,
+                 within=keep)[0]
     blade = m.blade(bl, thickness=0.016, edge=0.022, color=STEEL)
     blade.material('metal').wear(scratches=0.25, brushed=0.4)
     blade.project(sides='both')
-    # gold langet joining the medallion to the blade (px y 680-770)
-    for o in f.trace('shape', region=((232, 680), (358, 775)), blur=1, simplify=2, min_area=300):
-        lg = m.extrude(o, 0.036, at=(0, 0, 0), plane='XZ', color=GOLD)
-        lg.material('metal').project(sides='both')
 
     # --- wings (left traced, right mirrored)
     wing_parts = []

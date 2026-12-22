@@ -189,6 +189,155 @@ def _fill_harmonic(values, known, tris, iterations=400):
     return v
 
 
+RAGGED_STEP = 1.6      # an outline stretch this much longer than the same stretch smoothed zig-zags
+
+
+def _segment_distance(q, A, B):
+    """Distance from each point q (k, 2) to the closest of the segments A[j] -> B[j]."""
+    import numpy as np
+    out = np.full(len(q), np.inf)
+    e = B - A
+    ee = np.maximum((e * e).sum(1), 1e-30)
+    for lo in range(0, len(q), 2048):
+        p = q[lo:lo + 2048, None, :]
+        t = np.clip(((p - A) * e).sum(2) / ee, 0, 1)
+        d = p - (A + t[..., None] * e)
+        out[lo:lo + 2048] = np.sqrt((d * d).sum(2)).min(1)
+    return out
+
+
+def _inset_ring(pts, edge):
+    """For each point of a counter-clockwise outline, its partner `edge` m inside: the closest
+    point of the outline shrunk by `edge`. Where the outline is narrower than two bands (a barb, a
+    notch, a hook's point) the partners gather at the base instead of crossing, so the faces between
+    the outline and the ring never fold over each other."""
+    import numpy as np
+    P = np.asarray(pts, dtype=np.float64)
+    A, B = P, np.roll(P, -1, 0)
+    lo, hi = P.min(0), P.max(0)
+    cell = max(edge / 3, float((hi - lo).max()) / 600)
+    xs = np.arange(lo[0] + cell / 2, hi[0], cell)
+    zs = np.arange(lo[1] + cell / 2, hi[1], cell)
+    gx, gz = np.meshgrid(xs, zs)
+    g = np.stack([gx.ravel(), gz.ravel()], 1)
+    inside = np.zeros(len(g), dtype=bool)          # even-odd test
+    for (ax, az), (bx, bz) in zip(A, B):
+        cross = (az > g[:, 1]) != (bz > g[:, 1])
+        xc = ax + (g[:, 1] - az) * (bx - ax) / ((bz - az) if bz != az else 1e-30)
+        inside ^= cross & (g[:, 0] < xc)
+    g = g[inside]
+    deep = g[_segment_distance(g, A, B) >= edge] if len(g) else g
+    out = []
+    for i, b in enumerate(P):
+        a, c = P[i - 1], P[(i + 1) % len(P)]
+        d1, d2 = (b - a) / max(np.linalg.norm(b - a), 1e-12), (c - b) / max(np.linalg.norm(c - b), 1e-12)
+        n1, n2 = np.array([-d1[1], d1[0]]), np.array([-d2[1], d2[0]])
+        bis = n1 + n2
+        bis = bis / np.linalg.norm(bis) if np.linalg.norm(bis) > 1e-6 else n1
+        if not len(deep):                          # thinner than two bands everywhere
+            out.append(Vector(b + bis * edge * 0.45))
+            continue
+        target = deep[np.argmin(((deep - b) ** 2).sum(1))]
+        # walk from the outline toward that point until exactly `edge` from the outline
+        lo_t, hi_t = 0.0, 1.0
+        for _ in range(24):
+            mid = (lo_t + hi_t) / 2
+            if _segment_distance((b + (target - b) * mid)[None], A, B)[0] >= edge:
+                hi_t = mid
+            else:
+                lo_t = mid
+        out.append(Vector(b + (target - b) * hi_t))
+    return out
+
+
+def _ragged(poly):
+    """How much of an outline zig-zags: the share of its edge that runs RAGGED_STEP times longer
+    than the same stretch smoothed over 2 % of the outline's size (a trace that caught the backdrop's
+    noise or the dark gaps between bones), and the box (x0, z0, x1, z1) of its longest such stretch."""
+    import numpy as np
+    p = np.array(poly + poly[:1], dtype=float)
+    seg = np.hypot(*np.diff(p, axis=0).T)
+    s = np.concatenate([[0.0], np.cumsum(seg)])
+    span = float(max(np.ptp(p[:, 0]), np.ptp(p[:, 1])))
+    if s[-1] <= 0 or span <= 0:
+        return 0.0, None
+    n = 2000
+    t = np.linspace(0, s[-1], n, endpoint=False)
+    q = np.stack([np.interp(t, s, p[:, 0]), np.interp(t, s, p[:, 1])], 1)
+    k = max(1, int(round(span * 0.02 / (s[-1] / n))))
+    if 2 * k + 1 >= n:
+        return 0.0, None
+    ker = np.ones(2 * k + 1) / (2 * k + 1)
+    sm = np.stack([np.convolve(np.concatenate([q[-k:, i], q[:, i], q[:k, i]]), ker, 'valid') for i in range(2)], 1)
+
+    def lengths(a):
+        return np.hypot(*np.diff(np.vstack([a, a[:1]]), axis=0).T)
+
+    w = 4 * k
+
+    def window(a):
+        c = np.concatenate([a[-w:], a, a[:w]])
+        cs = np.cumsum(np.concatenate([[0.0], c]))
+        return cs[2 * w + 1:] - cs[:-2 * w - 1]
+    bad = window(lengths(q)) / np.maximum(window(lengths(sm)), 1e-12) > RAGGED_STEP
+    share = float(bad.mean())
+    if not bad.any():
+        return 0.0, None
+    if bad.all():
+        run = np.arange(n)
+    else:                                   # the longest stretch, going round
+        start = int(np.argmin(bad))
+        order = np.roll(np.arange(n), -start)
+        runs, cur = [], []
+        for i in order:
+            if bad[i]:
+                cur.append(i)
+            elif cur:
+                runs.append(cur)
+                cur = []
+        if cur:
+            runs.append(cur)
+        run = np.array(max(runs, key=len))
+    box = q[run]
+    return share, [round(float(box[:, 0].min()), 4), round(float(box[:, 1].min()), 4),
+                   round(float(box[:, 0].max()), 4), round(float(box[:, 1].max()), 4)]
+
+
+CARVE_FLOOR = 0.3       # a hollow keeps this share of the swelling under it, so it never cuts through
+
+
+def _carve(front, co, edge, dist, step, carve, size, band, image, px, to):
+    """inflate(carve=): the front heights with the picture's dark hollows sunk in, nothing raised."""
+    import numpy as np
+    from . import reference
+    mp = reference.mapping(px, to, 'inflate')
+    if image is None and reference.SPEC:
+        image = reference.SPEC.get('image')
+    a = reference.pixels(reference.path(image, 'inflate'))
+    lum = (0.2126 * a[..., 0] + 0.7152 * a[..., 1] + 0.0722 * a[..., 2]).astype(np.float32)
+    (x0, y0, x1, y1), (u0, z0, u1, z1) = mp
+    per_m = abs((x1 - x0) / (u1 - u0))
+    # how much darker each pixel is than what lies around it, at the size of the hollows
+    dark = np.maximum(reference._blur(lum, size * per_m * 0.75) - lum, 0) * a[..., 3]
+    # a bowl, not a shaft: the walls slope over a fifth of the hollow (and never finer than the
+    # mesh holds), or the outline of each hole stands as a stepped cliff
+    dark = reference._blur(dark, max(step * 0.75, size * 0.2) * per_m)
+    H, W = lum.shape
+    pix = np.array([reference.to_pixel(u, v, mp) for u, v in co])
+    ix = np.clip(np.round(pix[:, 0]).astype(int), 0, W - 1)
+    iy = np.clip(np.round(pix[:, 1]).astype(int), 0, H - 1)
+    d = dark[iy, ix]
+    top = float(np.percentile(d[~edge], 95)) if (~edge).any() else 0.0
+    if top < 0.03:          # no hollow darker than its surroundings: leave the surface as it is
+        return front
+    s = np.clip((d / top - 0.2) / 0.8, 0, 1)
+    s = s * s * (3 - 2 * s)
+    bw = band if band is not None else 2 * step
+    fade = np.clip(dist / max(bw, 1e-9), 0, 1)
+    fade = fade * fade * (3 - 2 * fade)
+    return np.maximum(front - carve * s * fade, front * CARVE_FLOOR)
+
+
 def lathe_profile(outline, steps=24, ends='closed'):
     """A front outline [(x, z), ...] (a trace of a helmet, pot, dome, bottle, column) as a profile
     [(radius, z), ...] for Mesh.lathe(), bottom to top: at each of `steps` heights the radius is
@@ -519,6 +668,7 @@ class Mesh:
         self._materials = [('matte', None, 3.0)]   # slot 0: every face starts matte
         self._projections = []                    # Part.project() pictures, baked after the build
         self._inflated = []                       # inflate() parts, for the 'flat' check
+        self._outlines = []                       # front outlines of extrude/blade/inflate, for 'ragged' and 'overlap'
 
     def _material_slot(self, kind, glow, strength):
         key = (kind, glow if kind == 'glow' else None, float(strength) if kind == 'glow' else 3.0)
@@ -531,6 +681,29 @@ class Mesh:
         p = Part(self, verts)
         p.paint(color)
         return p
+
+    def _outline(self, kind, shape, pts, m, verts):
+        """Remember a part's outline as seen from the front (X, Z as built), for the 'ragged' and
+        'overlap' checks. Outlines laid on another plane, or turned away from the front, are skipped."""
+        if abs(m.col[2].xyz.normalized().y) < 0.99 or len(pts) < 3:
+            return
+        poly = [((m @ Vector((u, v, 0))).x, (m @ Vector((u, v, 0))).z) for u, v in pts]
+        ys = [v.co.y for v in verts]
+        share, box = _ragged(poly)
+        cut = []          # edges the trace's region box cut straight, as built
+        region, tol = getattr(shape, 'region', None), getattr(shape, 'pixel', 0.0) * 1.5
+        if region:
+            u0, v0, u1, v1 = region
+            for i in range(len(pts)):
+                (ua, va), (ub, vb) = pts[i], pts[(i + 1) % len(pts)]
+                if any(abs(ua - e) <= tol and abs(ub - e) <= tol for e in (u0, u1)) or \
+                        any(abs(va - e) <= tol and abs(vb - e) <= tol for e in (v0, v1)):
+                    cut.append([[round(c, 5) for c in poly[i]], [round(c, 5) for c in poly[(i + 1) % len(pts)]]])
+        self._outlines.append({'kind': kind, 'traced': bool(getattr(shape, 'traced', False)),
+                               'poly': [[round(x, 5), round(z, 5)] for x, z in poly],
+                               'y': [round(min(ys), 5), round(max(ys), 5)], 'cut': cut,
+                               'pixel': getattr(shape, 'pixel', 0.0),
+                               'ragged': round(share, 3), 'ragged_box': box})
 
     @property
     def all(self):
@@ -673,6 +846,7 @@ class Mesh:
         anchor='base' starts the prism at `at`; 'center' centers it. top_scale < 1 shrinks the
         far face toward the centroid (bevelled plates, pyramids).
         """
+        src = shape
         pts = [tuple(p) for p in shape]
         if _signed_area(pts) < 0:
             pts.reverse()
@@ -689,6 +863,7 @@ class Mesh:
             self.bm.faces.new((bot[i], bot[j], top[j], top[i]))
         self.bm.faces.new(list(reversed(bot)))
         self.bm.faces.new(top)
+        self._outline('extrude', src, pts, m, bot + top)
         return self._part(bot + top, color)
 
     def blade(self, outline, thickness=0.012, edge=0.012, spine=None, spine_thickness=None,
@@ -718,22 +893,11 @@ class Mesh:
             back = {(n - 1 - i) if flip else i for i in spine}
         thick = thickness if callable(thickness) else (lambda u, v: thickness)
         m = _place(at, rot, None) @ _PLANES['XZ']
-
-        def inner(i):  # point `edge` m inside the outline, along the corner bisector
-            a, b, c = Vector(pts[i - 1]), Vector(pts[i]), Vector(pts[(i + 1) % n])
-            d1, d2 = (b - a).normalized(), (c - b).normalized()
-            n1, n2 = Vector((-d1.y, d1.x)), Vector((-d2.y, d2.x))
-            bis = n1 + n2
-            if bis.length < 1e-6:
-                bis = n1
-            bis.normalize()
-            cos = max(bis.dot(n1), 0.35)
-            return b + bis * (edge / cos)
-
+        ring = _inset_ring(pts, edge)
         new = self.bm.verts.new
         ring_f, ring_b, out_f, out_b = [], [], [], []
         for i, (u, v) in enumerate(pts):
-            q = inner(i)
+            q = ring[i]
             t = thick(q.x, q.y)
             ring_f.append(new(m @ Vector((q.x, q.y, t / 2))))
             ring_b.append(new(m @ Vector((q.x, q.y, -t / 2))))
@@ -746,7 +910,29 @@ class Mesh:
                 out_f.append(e)
                 out_b.append(e)
         face = self.bm.faces.new
-        center = [face(ring_f), face(list(reversed(ring_b)))]
+        # the middle, front and back, as constrained Delaunay triangles: an n-gon falls into long
+        # slivers that crease a tapered blade, and where the ring has small bumps (at barbs) some
+        # of them turn inside out
+        from mathutils.geometry import delaunay_2d_cdt
+        out = delaunay_2d_cdt([Vector(p) for p in ring], [(i, (i + 1) % n) for i in range(n)],
+                              [list(range(n))], 1, 1e-9)
+        mid_f, mid_b = [], []
+        for k, (co, ids) in enumerate(zip(out[0], out[3])):
+            own = [i for i in ids if i < n]
+            if own:
+                mid_f.append(ring_f[own[0]])
+                mid_b.append(ring_b[own[0]])
+            else:                    # where the ring crosses itself: a new point between
+                t = thick(co.x, co.y)
+                mid_f.append(new(m @ Vector((co.x, co.y, t / 2))))
+                mid_b.append(new(m @ Vector((co.x, co.y, -t / 2))))
+        for tri in out[2]:
+            a, b, c = (out[0][i] for i in tri)
+            if (b - a).cross(c - a) < 0:
+                tri = tri[::-1]
+            if len({mid_f[i] for i in tri}) == 3:
+                face([mid_f[i] for i in tri])
+                face([mid_b[i] for i in reversed(tri)])
         band = []
         for i in range(n):
             j = (i + 1) % n
@@ -758,7 +944,8 @@ class Mesh:
                 band.append(face((out_f[i], out_b[i], out_f[j])))
             elif j in back:
                 band.append(face((out_f[j], out_b[i], out_b[j])))
-        verts = list(dict.fromkeys(ring_f + ring_b + out_f + out_b))
+        verts = list(dict.fromkeys(ring_f + ring_b + out_f + out_b + mid_f + mid_b))
+        self._outline('blade', outline, pts, m, verts)
         part = self._part(verts, color)
         lin = _color.linear(edge_color or _color.shade(color, 1.25))
         for f in band:
@@ -768,7 +955,7 @@ class Mesh:
 
     def inflate(self, outline, depth, back=None, at=(0, 0, 0), plane='XZ', rot=None, color=DEFAULT_COLOR,
                 profile='round', step=None, rim=0.0, detail=0.0, detail_size=0.01, band=None,
-                image=None, px=None, to=None, over=None):
+                image=None, px=None, to=None, over=None, carve=0.0, carve_size=None):
         """A solid that swells out of a 2D outline [(u, v), ...] like a pillow: thickest far from
         the edge, closing smoothly at it. Unlike extrude() it is not a cookie cut from a plate:
         heads, skulls, helmets, shells, cushions, leaves, bellies, padded leather, sculpted
@@ -787,6 +974,13 @@ class Mesh:
         fades out within `band` m of the edge (default detail_size, at least 2 steps), so the outline stays where it
         is. Without a step it picks one fine enough (detail_size / 2.5), so budget the triangles. image/px/to as in Part.project(); default
         META['reference'].
+
+        carve > 0 (m) sinks the picture's dark hollows into the front as real cavities, up to
+        `carve` m deep: eye sockets, nose and mouth of a skull or a face, the slots of a visor.
+        Nothing rises, so the bone between the holes stays on the surface instead of standing out
+        as ridges (detail= raises what is lighter). carve_size (m) is about the widest hollow
+        (default: the outline's longer side / 4); without a step it picks carve_size / 10, so the
+        bowls come out smooth: budget the triangles.
         """
         import numpy as np
         from mathutils.geometry import delaunay_2d_cdt
@@ -799,12 +993,14 @@ class Mesh:
             pts.reverse()
         depth = float(depth)
         back = depth if back is None else float(back)
-        if depth < 0 or back < 0 or rim < 0 or detail < 0:
-            raise ValueError('inflate: depth, back, rim and detail must not be negative')
+        if depth < 0 or back < 0 or rim < 0 or detail < 0 or carve < 0:
+            raise ValueError('inflate: depth, back, rim, detail and carve must not be negative')
         us, vs = [p[0] for p in pts], [p[1] for p in pts]
         span = (max(us) - min(us), max(vs) - min(vs))
         if not step:     # relief needs points closer than its own features, or it folds
             step = min(max(span) / 24, detail_size / 2.5) if detail > 0 else max(span) / 24
+            if carve > 0:     # a hollow needs a few points across to have a floor and walls
+                step = min(step, (carve_size or max(span) / 4) / 10)
         step = float(step)
         if step <= 0:
             raise ValueError('inflate: step must be positive')
@@ -951,6 +1147,9 @@ class Mesh:
                 fade = fade * fade * (3 - 2 * fade)
                 front = front + detail * np.clip(f / (2 * spread), -1, 1) * fade
                 front = np.maximum(front, 0.0)
+        if carve > 0:
+            front = _carve(front, co, edge, dist, step, carve, carve_size or max(span) / 4,
+                           band, image, px, to)
 
         m = _place(at, rot, None) @ _PLANES[plane.upper()]
         half = rim / 2
@@ -1003,6 +1202,8 @@ class Mesh:
             else:
                 face((vf[b_], vf[a_], vb[a_], vb[b_]))
         verts = list(dict.fromkeys(vf + vb))
+        if over is None:      # a layer lies on its part's face: it is judged with that part
+            self._outline('inflate', outline, pts, m, verts)
         if over is None:      # a layer on another part is judged with that part
             # width = the widest circle that fits inside: a claw-winged guard is as thin as its
             # body, not as its bounding box
@@ -1255,5 +1456,7 @@ class Mesh:
             obj['forge_projections'] = json.dumps(self._projections)
         if self._inflated:
             obj['forge_inflated'] = json.dumps(self._inflated)
+        if self._outlines:
+            obj['forge_outlines'] = json.dumps(self._outlines)
         bpy.context.scene.collection.objects.link(obj)
         return obj

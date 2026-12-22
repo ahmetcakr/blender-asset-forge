@@ -22,7 +22,7 @@ def Z(y):
 
 META = {
     'name': 'skull_sword',
-    'budget': {'tris': 10000, 'size': {'z': [1.30, 1.40], 'x': [0.38, 0.48]}},
+    'budget': {'tris': 13000, 'size': {'z': [1.30, 1.40], 'x': [0.38, 0.48]}},
     'reference': {'px': ((0, 0), (588, 1568)), 'to': (P(0, 0), P(588, 1568))},
     'focus': [(0, 0, Z(540), 0.18), (0, 0, Z(90), 0.08)],
     'texture': 1024,
@@ -39,8 +39,9 @@ def build(ctx):
                     edge=0.012, color='#7c7e80', edge_color='#a4a7aa')
     blade.material('metal').project(depth=0.0015, sides='both').wear(scratches=0.4, brushed=0.5)
 
-    # guard (claw wings and horns), iron
-    g_out = [o for o in f.trace('light', threshold=0.10, region=((55, 424), (535, 655)), blur=4,
+    # guard (claw wings and horns), iron; its region ends where the blade's begins, so neither
+    # part's cut edge lies across the other
+    g_out = [o for o in f.trace('light', threshold=0.10, region=((55, 424), (535, 605)), blur=4,
                                simplify=1.5, min_area=60)
              if max(p[0] for p in o) - min(p[0] for p in o) > 0.08]
     guards = []
@@ -50,21 +51,18 @@ def build(ctx):
         guards.append(gp)
     main_guard = max(guards, key=lambda p: (p.bounds()[1].x - p.bounds()[0].x))
 
-    # steel throat under the skull jaw, joins blade and guard
-    m.box((0.06, 0.016, 0.05), at=(0, 0, Z(622)), bevel=0.004,
-          color='#8a8c8e').material('metal').project(sides='both')
 
     # bone skull in the guard
     # Drawn, not traced: a face is mostly dark holes (eye sockets, nose, open mouth), so a light
     # or color trace keeps only the bone between them, a sliver that swells into ridges between
     # the eyes, nose and teeth. The silhouette (cranium, cheekbones, jaw) is read off the picture;
-    # the sockets and the mouth come from the relief and the projected picture.
+    # the sockets and the mouth sink in with carve= and get their look from the projected picture.
     sk = [P(x, y) for x, y in (
         (293, 452), (315, 456), (330, 470), (337, 490), (340, 510), (348, 530), (344, 545),
         (335, 560), (330, 585), (318, 615), (305, 628), (292, 631), (279, 628), (266, 615),
         (256, 585), (250, 560), (241, 545), (238, 530), (246, 510), (249, 490), (256, 470),
         (271, 456))]
-    skull = m.inflate(sk, 0.03, back=0.03, over=main_guard, detail=0.003, detail_size=0.012,
+    skull = m.inflate(sk, 0.03, back=0.03, over=main_guard, carve=0.012, carve_size=0.035,
                       color='#bab2a4')
     skull.project(sides='both').wear(dirt=0.3)
 

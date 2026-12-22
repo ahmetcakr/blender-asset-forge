@@ -376,9 +376,18 @@ def _inside(pt, loop):
     return hit
 
 
+class Outline(list):
+    """A traced outline: a plain list of (x, z) points that also remembers the trace's region box
+    (u0, z0, u1, z1 in model coordinates) and a pixel's size in m, so the build can find where
+    the region cut the shape off in a straight line (the 'overlap' check)."""
+    traced = True
+    region = None
+    pixel = 0.0
+
+
 def trace(mode='shape', region=None, pick=None, image=None, px=None, to=None, threshold=None,
           color=None, tolerance=None, blur=0, simplify=1.0, min_area=30, holes=False, within=None,
-          inset=0.0, close=0):
+          inset=0.0, close=0, mirror=None):
     """Outlines of shapes in the reference picture, in model coordinates (X, Z in m, as built),
     ready for Mesh.extrude(outline, depth, plane='XZ') or Mesh.blade(outline): the extruded part
     then lies exactly on the projected drawing.
@@ -397,6 +406,10 @@ def trace(mode='shape', region=None, pick=None, image=None, px=None, to=None, th
     close (px) shuts gaps and notches narrower than about twice that: a skull traced by its bone
     color loses its dark eye sockets, nose and mouth, and without close= the outline is only the
     bone between them (a sliver that inflates into ridges). Use about a third of an eye's width.
+    mirror=True (or the axis as a pixel column) counts a pixel as shape when it or its mirror image
+    across the region's middle (or that column) is: a part on a symmetric object's axis (a blade, a
+    grip, a pommel, a skull) then comes out symmetric, and a shadow that eats one shoulder or one
+    side of a jaw no longer leaves a notch there.
     Returns a list of outlines [(x, z), ...] counter-clockwise, biggest first; with holes=True a
     list of (outline, [hole, ...]) instead.
     """
@@ -412,8 +425,15 @@ def trace(mode='shape', region=None, pick=None, image=None, px=None, to=None, th
         rx0, ry0, rx1, ry1 = max(rx0, 0), max(ry0, 0), min(rx1, W), min(ry1, H)
         if rx1 - rx0 < 2 or ry1 - ry0 < 2:
             raise ValueError(f'trace: region {region} is outside the {W} x {H} picture')
-    f = _field(a, mode, threshold, color, tolerance)
-    f = _blur(f, blur)[ry0:ry1, rx0:rx1]
+    f = _blur(_field(a, mode, threshold, color, tolerance), blur)
+    if mirror is not None and mirror is not False:
+        axis = (rx0 + rx1 - 1) / 2 if mirror is True else float(mirror)
+        if not rx0 - 0.5 <= axis <= rx1 - 0.5:
+            raise ValueError(f'trace: mirror axis x={axis:g} is outside the region x {rx0}..{rx1}')
+        src = np.clip(np.round(2 * axis - np.arange(rx0, rx1)).astype(int), 0, W - 1)
+        f = np.maximum(f[ry0:ry1, rx0:rx1], f[ry0:ry1][:, src])
+    else:
+        f = f[ry0:ry1, rx0:rx1]
     if close > 0:
         solid = _close(f > 0, int(round(close)))
         f = np.where(solid & (f <= 0), 0.05, f)
@@ -462,7 +482,11 @@ def trace(mode='shape', region=None, pick=None, image=None, px=None, to=None, th
         pts = [to_model(x, y, m) for x, y in _simplify(lp, simplify)]
         if _area(pts) < 0:
             pts.reverse()
-        return pts
+        o = Outline(pts)
+        (ua, za), (ub, zb) = to_model(rx0 - 0.5, ry0 - 0.5, m), to_model(rx1 - 0.5, ry1 - 0.5, m)
+        o.region = (min(ua, ub), min(za, zb), max(ua, ub), max(za, zb))
+        o.pixel = abs((m[1][2] - m[1][0]) / (m[0][2] - m[0][0]))
+        return o
 
     if not holes:
         return [model(lp) for lp in outers]
