@@ -127,10 +127,15 @@ def cmd_build(a):
     if len(objs) == 1 and reference.SPEC and 'px' in reference.SPEC:
         matched = preview.match_reference(scene.with_children(objs), meta.get('_shift'), size)
         st['match'] = matched[0]
+        st['open_cut'] = [dict(o, px=measure._place_px(o['box']))
+                          for o in measure.open_cuts(measure.outlines(scene.with_children(objs)), matched[2])]
     rules = dict(meta.get('budget') or {})
     rules.setdefault('floating', 0)   # made parts must hold together; imported files are not judged
     rules.setdefault('dark_metal', 0.05)
     rules.setdefault('flat', 0.3)
+    rules.setdefault('ragged', 0.1)
+    rules.setdefault('overlap', 0.05)
+    rules.setdefault('open_cut', 0.2)
     if matched:
         rules.setdefault('match', 0.6)
     if 'origin' not in rules and meta.get('origin', 'base') == 'base' and len(objs) == 1:

@@ -65,6 +65,11 @@ the rest render flat with outlines. Check:
   and ask for a larger one if details matter.
 - A traced blade outline keeps the picture's pixel steps as a jagged edge: trace it with
   `blur=2, simplify=3`, and look at the edge and the tip in the 3/4 close-up.
+- A symmetric object (most swords, axes seen edge-on, shields, helmets from the front): trace
+  each part on its axis (blade, grip, pommel, skull, collar) with `mirror=<axis px>`. Light falls
+  from one side, so a shadow or a dark gap under the part above eats one shoulder of the blade or
+  one side of a jaw; mirrored, the lit side fills it. Start a region where its part starts in
+  the picture, not inside the part above it.
 - Weapons and tools: blades come from `blade()` (sharp edge, thick middle), never from a flat
   box. Metal parts get `material('metal')` or `'polished'`, gems `'shiny'`, magic `'glow'`,
   panes `'glass'`.
@@ -81,7 +86,9 @@ the rest render flat with outlines. Check:
   - A face or skull is mostly dark holes (eye sockets, nose, open mouth): a `'light'` or
     `'color'` trace keeps only the bone between them, a sliver that inflates into ridges between
     the eyes, nose and teeth. Draw its silhouette in picture px (cranium, cheekbones, jaw) or
-    trace with `close=`; the sockets and mouth come from `detail=` and the projected picture.
+    trace with `close=`. The sockets, nose and mouth sink in with `carve=` (about a third of
+    the depth, `carve_size` the width of the mouth) and get their look from the projected
+    picture. Not `detail=` on a face: it raises the bright bone between the holes into ridges.
     The build notes warn when an outline fills under half its convex hull: look at it.
   - What shows through an opening (a skull's face inside a helmet's face guards, a face in a hood)
     sits BEHIND the outer part: it is no part of its own. It comes from the outer part's
@@ -99,14 +106,23 @@ the rest render flat with outlines. Check:
   - Trace an object's silhouette with `'shape'`, not `'dark'`/`'light'`: lighting makes one metal
     part both light and dark (an axe's lit neck), and a threshold cuts the lit side off, leaving the
     blade a loose plate beside the eye.
-  - `blade(edge=...)` must stay under half the narrowest width of the outline (a hook, a beard's
-    point): wider, the bevel bands from both sides cross and fill the concave pockets. Give a thin
-    hook its own part.
-  - Parts that touch (a guard bar on top of a helmet) are traced from regions that meet but do
-    not overlap, or the overlap shows as a ledge.
+  - Where the outline is narrower than two `edge` bands (barbs, notches, a hook's point), the band
+    gathers at that spot's base and the spot is all bevel: small barbs on an edge are fine. A
+    long thin hook that should keep a flat middle gets a smaller `edge` or its own part.
+  - Parts that touch (a guard bar on top of a helmet, a guard over a blade) are traced from
+    regions that meet but do not overlap, or the overlap shows as a ledge (the `overlap` check).
+  - A part that runs on behind another (a blade whose shoulders rise behind a guard skull, a tang
+    into a grip) is one piece: its region reaches well up into the part in front, so its flat
+    cut hides there; a blade stopped under the skull's jaw looks glued on (the `open_cut` check).
+    The part in front covers all of its own picture: a skull drawn short of its jaw leaves the
+    jaw's picture painted on the blade behind it. Check the drawn outline's lowest point on the
+    picture.
+  - A guard or wing with arms, claws or feathers is not one plate: trace or draw each arm on its
+    own. A single trace of it fills the dark backdrop and haze between the arms with a flat slab,
+    and where the arms are as dark as the backdrop it breaks into shards (the `ragged` check).
   - Something as deep as it is wide (a skull, a head) needs depth + back near its width, not a few cm.
-  - Relief costs triangles: budget about 4000 for a hand-sized head with detail. Raise
-    `budget['tris']` rather than dropping `detail` or coarsening `step`.
+  - Relief costs triangles: budget about 4000 for a hand-sized head with detail or carve. Raise
+    `budget['tris']` rather than dropping `detail`/`carve` or coarsening `step`.
   - A picture shows the front only: decide what the back looks like, and say what you
     decided. Without a note from the user, decoration on round, worked objects (helmets, armor,
     vases, columns, barrels, carved boxes) goes all the way round: `project(sides='wrap')`, with
@@ -172,6 +188,18 @@ when a budget check fails.
   touch. Things that really are apart and off the ground can set `'floating': None` in the budget.
 - *`flat` fails*: an inflated part is a plate from the side. Give it more `depth` and `back`
   (a skull is about as deep as it is wide); only a plaque or a relief sets `'flat'` lower.
+- *`ragged` fails*: an outline zig-zags at the picture px it names: its trace caught the
+  backdrop's noise, or the gaps between claws, bones or feathers, and it builds as shards. Trace
+  that stretch on its own region with `blur=` or `close=`, give each arm its own trace, or draw
+  it in picture px. Do not raise the limit.
+- *`overlap` fails*: a trace region ran into a neighbouring part, so its straight cut stands
+  across that part (a guard traced down into the blade). Make the regions meet where the parts
+  meet in the picture; when two parts flow into each other, bound one with `within=` drawn along
+  its own edge.
+- *`open_cut` fails*: a part ends in a straight cut where the picture goes on and the model
+  shows nothing: its trace region stops short. If it runs on behind a part in front (a blade
+  behind a skull), let its region reach well into that part; otherwise move the region's edge
+  to where the part ends, or make the neighbour cover the gap.
 - *`dark_metal` fails*, or metal looks black in the preview: the metal is painted dark. Paint it
   light (`#8a8f96` or more) and keep `'metal'`, or make the part `'matte'`.
 - *Imported models look huge*: many packs are not in meters, and some games scale models at load.

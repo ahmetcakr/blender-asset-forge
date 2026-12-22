@@ -25,6 +25,145 @@ class _Evaluated:
         self.obj.to_mesh_clear()
 
 
+def _place_px(box):
+    """A box (x0, z0, x1, z1) in recipe meters as picture pixels ((x0, y0), (x1, y1)) when
+    META['reference'] maps the picture, else None."""
+    from . import reference
+    if box is None or not reference.SPEC or 'px' not in reference.SPEC:
+        return None
+    m = reference.mapping(None, None, 'check')
+    (xa, ya), (xb, yb) = reference.to_pixel(box[0], box[1], m), reference.to_pixel(box[2], box[3], m)
+    return [[round(min(xa, xb)), round(min(ya, yb))], [round(max(xa, xb)), round(max(ya, yb))]]
+
+
+def _where(box, px):
+    if px:
+        return f'picture px ({px[0][0]}, {px[0][1]})..({px[1][0]}, {px[1][1]})'
+    return f'X {box[0]:.3f}..{box[2]:.3f} m, Z {box[1]:.3f}..{box[3]:.3f} m'
+
+
+def _in_poly(poly, xs, zs):
+    """Even-odd test of points (xs, zs) against a polygon."""
+    import numpy as np
+    p = np.asarray(poly, dtype=float)
+    a, b = p, np.roll(p, -1, axis=0)
+    x, z = np.ravel(xs)[:, None], np.ravel(zs)[:, None]
+    cross = (a[None, :, 1] > z) != (b[None, :, 1] > z)
+    dz = np.where(b[:, 1] == a[:, 1], 1e-12, b[:, 1] - a[:, 1])[None]
+    xc = a[None, :, 0] + (z - a[None, :, 1]) * (b[None, :, 0] - a[None, :, 0]) / dz
+    return ((cross & (x < xc)).sum(1) % 2) == 1
+
+
+MEET_PX = 4     # a region cut this close to the other part's own edge is where the two meet
+
+
+def _edge_distance(poly, xs, zs):
+    """Distance of points (xs, zs) to a polygon's edges."""
+    import numpy as np
+    p = np.asarray(poly, dtype=float)
+    a, d = p, np.roll(p, -1, axis=0) - p
+    q = np.stack([np.ravel(xs), np.ravel(zs)], 1)
+    ll = np.maximum((d * d).sum(1), 1e-18)
+    t = np.clip(((q[:, None, :] - a[None]) * d[None]).sum(2) / ll[None], 0, 1)
+    c = a[None] + t[..., None] * d[None]
+    return np.sqrt(((q[:, None, :] - c) ** 2).sum(2)).min(1)
+
+
+def overlaps(outlines):
+    """Where a traced part's region box cut it off in a straight line, and that cut edge stands in
+    front of another part (their Y ranges meet and the cut part's face is nearer the front): the
+    region ran into the other part, so a hard ledge and the wrong stretch of picture lie across it
+    (a guard traced down into the blade). A cut edge hidden inside a thicker part (a tang in a
+    guard, a blade under a langet) is left out, and so is a cut of a few pixels. Each: {'kinds',
+    'share' (the cut's length across the other part : that part's narrow side), 'box' (x0, z0, x1, z1)}."""
+    import numpy as np
+    out = []
+    for a in outlines:
+        if not a.get('cut'):
+            continue
+        for b in outlines:
+            if b is a or a['y'][1] < b['y'][0] or b['y'][1] < a['y'][0]:
+                continue
+            if a['y'][0] >= b['y'][0] - 0.0005:       # the cut part is not in front of the other
+                continue
+            pts, seg = [], []
+            for (x0, z0), (x1, z1) in a['cut']:
+                ln = float(np.hypot(x1 - x0, z1 - z0))
+                n = max(4, min(2000, int(ln / max(a.get('pixel', 0.0), ln / 400, 1e-9))))   # about one per pixel
+                t = (np.arange(n) + 0.5) / n
+                pts.append(np.stack([x0 + (x1 - x0) * t, z0 + (z1 - z0) * t], 1))
+                seg.append(np.full(n, ln / n))
+            pts, seg = np.concatenate(pts), np.concatenate(seg)
+            hit = _in_poly(b['poly'], pts[:, 0], pts[:, 1])
+            if hit.any():                 # a cut along the other part's own edge (regions that meet) is fine
+                hit[hit] = _edge_distance(b['poly'], pts[hit, 0], pts[hit, 1]) > MEET_PX * a.get('pixel', 0.0)
+            for c in outlines:            # hidden behind a third part standing in front of it
+                if c is not a and c is not b and c['y'][0] < a['y'][0] - 0.0005 and hit.any():
+                    hit &= ~_in_poly(c['poly'], pts[:, 0], pts[:, 1])
+            if not hit.any():
+                continue
+            length = float(seg[hit].sum())
+            if length <= 6 * a.get('pixel', 0.0):     # a corner, not a cut across the part
+                continue
+            pb = np.asarray(b['poly'])
+            share = length / max(float(np.ptp(pb, 0).min()), 1e-9)     # across its narrow side
+            q = pts[hit]
+            out.append({'kinds': [a['kind'], b['kind']], 'share': _r(share),
+                        'box': [_r(q[:, 0].min(), 4), _r(q[:, 1].min(), 4), _r(q[:, 0].max(), 4), _r(q[:, 1].max(), 4)]})
+    return sorted(out, key=lambda o: -o['share'])
+
+
+OPEN_STEP_PX = 4      # how far past a cut edge the picture and the model are compared
+OPEN_MIN_PX = 12      # open stretches shorter than this are a spike's tip, not a chopped part
+
+
+def outlines(meshes):
+    """The front outlines the parts' builders recorded (see Mesh._outline)."""
+    return [p for o in meshes if 'forge_outlines' in o for p in json.loads(o['forge_outlines'])]
+
+
+def open_cuts(parts, masks):
+    """Where a part's region box cut it off in a straight line while the picture's object goes on
+    past the cut and the model shows nothing there: the part was chopped short (a blade traced from
+    just under a skull, its top a flat ledge beside the jaw, where in the picture it runs on up
+    behind the skull). masks = (picture, model) from preview.match_reference(). Each: {'kind',
+    'length' (picture px of open cut), 'share' (of the part's cut), 'box' (x0, z0, x1, z1)}."""
+    import numpy as np
+    from . import reference
+    pic, model = masks
+    m = reference.mapping(None, None, 'check')
+    H, W = reference.pixels(reference.path(None, 'check')).shape[:2]     # the masks span the picture
+    ry, rx = pic.shape
+    gap = pic & ~model
+    out = []
+    for a in parts:
+        if not a.get('cut') or not a.get('pixel'):
+            continue
+        poly = np.asarray(a['poly'])
+        turn = 1.0 if (poly[:, 0] * np.roll(poly[:, 1], -1) - np.roll(poly[:, 0], -1) * poly[:, 1]).sum() > 0 else -1.0
+        step = max(OPEN_STEP_PX, 1.5 * max(W / rx, H / ry)) * a['pixel']
+        hits, length, total = [], 0.0, 0.0
+        for (x0, z0), (x1, z1) in a['cut']:
+            ln = float(np.hypot(x1 - x0, z1 - z0))
+            if ln <= 0:
+                continue
+            nx, nz = turn * (z1 - z0) / ln, -turn * (x1 - x0) / ln      # outward
+            n = max(4, int(ln / a['pixel']))
+            total += ln / a['pixel']
+            for t in (np.arange(n) + 0.5) / n:
+                x, z = x0 + (x1 - x0) * t + nx * step, z0 + (z1 - z0) * t + nz * step
+                px, py = reference.to_pixel(x, z, m)
+                gx, gy = int(px * rx / W), int(py * ry / H)
+                if 0 <= gx < rx and 0 <= gy < ry and gap[gy, gx]:
+                    hits.append((x, z))
+                    length += ln / n / a['pixel']
+        if hits and length > 0:
+            q = np.asarray(hits)
+            out.append({'kind': a['kind'], 'length': _r(length, 1), 'share': _r(length / total),
+                        'box': [_r(q[:, 0].min(), 4), _r(q[:, 1].min(), 4), _r(q[:, 0].max(), 4), _r(q[:, 1].max(), 4)]})
+    return sorted(out, key=lambda o: -o['length'])
+
+
 def world_bounds(objects):
     """(min, max) Vectors over all drawn mesh vertices of the objects, in world space; None if empty."""
     lo = Vector((float('inf'),) * 3)
@@ -250,6 +389,11 @@ def stats(objects):
     out['inflated'] = [dict(p, ratio=_r(p['thickness'] / max(p['width'], 1e-9), 2))
                        for o in meshes if 'forge_inflated' in o for p in json.loads(o['forge_inflated'])]
     out['dark_metal'] = dark_metal(meshes)
+    parts = outlines(meshes)
+    if parts:
+        out['ragged'] = [{'kind': p['kind'], 'share': p['ragged'], 'box': p['ragged_box'],
+                          'px': _place_px(p['ragged_box'])} for p in parts]
+        out['overlap'] = [dict(o, px=_place_px(o['box'])) for o in overlaps(parts)]
     return out
 
 
@@ -273,7 +417,12 @@ def check(st, rules):
     dark_metal (max share of metal surface painted too dark to reflect; builds default to 0.05);
     flat (min thickness : width of every inflate() part; builds default to 0.3: thinner reads as
     a cutout from the side);
-    match (min overlap of the front silhouette with META['reference']; default 0.6 when it is set).
+    match (min overlap of the front silhouette with META['reference']; default 0.6 when it is set);
+    ragged (max share of an outline's edge that zig-zags; builds default to 0.1);
+    overlap (max length of a traced part's straight region cut lying in front of another part, as
+    a share of that part's narrow side; builds default to 0.05); open_cut (max picture px of a
+    part's straight region cut that is open: the picture goes on past it and the model shows
+    nothing; stretches under 12 px do not count; builds default to 0.2).
     """
     rules = dict(rules or {})
     rules.setdefault('weights', 4)
@@ -321,6 +470,47 @@ def check(st, rules):
             r['detail'] = (f'the part at ({c[0]:.2f}, {c[1]:.2f}, {c[2]:.2f}) m is {worst["thickness"]:.3f} m thick '
                            f'and {worst["width"]:.3f} m wide, so from the side it is a plate. Give it more depth '
                            'and back, or set budget["flat"] lower for a plaque or a relief')
+        res.append(r)
+    rg = st.get('ragged')
+    if rules.get('ragged') is not None and rg:
+        worst = max(rg, key=lambda p: p['share'])
+        r = {'rule': 'ragged', 'ok': worst['share'] <= rules['ragged'], 'value': worst['share'],
+             'limit': f'<= {rules["ragged"]} of an outline\'s edge zig-zagging'}
+        if not r['ok']:
+            r['detail'] = (f'the {worst["kind"]} part\'s outline zig-zags along {worst["share"]:.0%} of its edge, '
+                           f'worst at {_where(worst["box"], worst["px"])}: its trace caught the backdrop\'s noise '
+                           'or the dark gaps between bones, and it builds as shards. Trace that stretch on its own '
+                           'region with blur= or close=, give each arm or claw its own trace, or draw the outline '
+                           'in picture px')
+        res.append(r)
+    ov = st.get('overlap')
+    if rules.get('overlap') is not None and ov is not None:
+        worst = ov[0] if ov else None
+        v = worst['share'] if worst else 0.0
+        r = {'rule': 'overlap', 'ok': v <= rules['overlap'], 'value': v,
+             'limit': f'<= {rules["overlap"]} of a part crossed by another traced part\'s straight region cut'}
+        if not r['ok']:
+            r['detail'] = (f'a traced {worst["kinds"][0]} was cut off by the edge of its trace region, and that straight '
+                           f'cut stands in front of a {worst["kinds"][1]} at {_where(worst["box"], worst["px"])}: the '
+                           'region ran into the other part, so a hard ledge and the wrong stretch of picture lie '
+                           'across it. Trace touching parts from regions that meet at the line where they meet '
+                           'in the picture, not overlapping; a tang hidden in a guard is drawn, not traced')
+        res.append(r)
+    oc = st.get('open_cut')
+    if rules.get('open_cut') is not None and oc is not None:
+        oc = [o for o in oc if o['length'] >= OPEN_MIN_PX]
+        worst = max(oc, key=lambda o: o['share']) if oc else None
+        r = {'rule': 'open_cut', 'ok': not worst or worst['share'] <= rules['open_cut'],
+             'value': worst['share'] if worst else 0,
+             'limit': f'<= {rules["open_cut"]} of a part\'s straight cut with nothing past it'}
+        if not r['ok']:
+            r['detail'] = (f'the {worst["kind"]} part ends in a straight cut at '
+                           f'{_where(worst["box"], worst["px"])}, where the picture goes on past it and '
+                           'the model shows nothing: its trace region stops short of where the part '
+                           'ends. A part that runs on behind another (a blade behind a skull, a tang in '
+                           'a grip) gets a region reaching well into that part, so its cut hides there; '
+                           'and the part in front must cover all of its own picture, or the part '
+                           'behind shows the front part\'s picture painted on it')
         res.append(r)
     if rules.get('origin') == 'base' and 'bounds' in st:
         lo, hi = st['bounds']['min'], st['bounds']['max']

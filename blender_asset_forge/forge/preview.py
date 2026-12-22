@@ -251,10 +251,11 @@ def parse_focus(spec, shift=None):
 def match_reference(objects, shift, size=512):
     """Lay an orthographic front render of the model over META['reference'] in its mapping.
 
-    Returns (stats, tiles): stats = {'iou', 'model_in_ref', 'ref_in_model', 'offset_px'}, where
-    offset_px is how far the model's silhouette center sits from the picture's (picture pixels,
-    +x right, +y down); tiles = (overlay, diff) size x size RGBA arrays, bottom row first. None
-    when there is no reference mapping."""
+    Returns (stats, tiles, masks): stats = {'iou', 'model_in_ref', 'ref_in_model', 'offset_px'},
+    where offset_px is how far the model's silhouette center sits from the picture's (picture
+    pixels, +x right, +y down); tiles = (overlay, diff) size x size RGBA arrays, bottom row first;
+    masks = (picture, model) boolean arrays over the picture, row 0 at the top. None when there is
+    no reference mapping."""
     from . import reference
     spec = reference.SPEC
     if not spec or 'px' not in spec or 'to' not in spec:
@@ -347,7 +348,7 @@ def match_reference(objects, shift, size=512):
         oy, ox = (size - ry) // 2, (size - rx) // 2
         t[oy:oy + ry, ox:ox + rx, :3] = rgb
         return t[::-1].copy()                   # Blender rows start at the bottom
-    return stats, (tile(over), tile(diff))
+    return stats, (tile(over), tile(diff)), (rmask, mmask)
 
 
 def render_sheet(objects, out_path, size=512, human=True, focus=None, look='auto', overlay=None):

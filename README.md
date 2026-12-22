@@ -19,8 +19,9 @@ without opening Blender:
   models lit, with reflections, so the shine can be judged.
 - **inflate**: `m.inflate(outline, depth)` swells a traced outline into a smooth solid (heads,
   skulls, cushions) instead of a cut-out plate, and can press the picture's relief into it as real
-  geometry. `over=` lays one inflated part on another (a gem on a guard). Builds flag inflated
-  parts that are still too flat from the side.
+  geometry, or sink its dark hollows (eye sockets, mouths) without raising anything. `over=`
+  lays one inflated part on another (a gem on a guard). Builds flag inflated parts that are still
+  too flat from the side.
 - **glass**: `part.material('glass')` exports see-through panes (glTF transmission).
 - **wear**: `part.wear(scratches=, brushed=, rust=, dirt=, edges=, grain=)` bakes scratches, brushed
   metal, rust, grime, worn corners and wood grain into textures inside the .glb (Cycles, about 10–40 s per build;
@@ -50,17 +51,20 @@ The same recipe and seed always give the same bytes. Assets live in git as sourc
 
 ```
 $ forge build examples/winged_sword/recipe.py -o winged_sword.glb --preview
-built winged_sword.glb (1174.9 KB, seed 0, 18.44 s)
-  winged_amethyst_greatsword 0.54 x 0.08 x 1.50 m          3252 tris
+built winged_sword.glb (1179.5 KB, seed 0, 18.89 s)
+  winged_amethyst_greatsword 0.54 x 0.08 x 1.50 m          3276 tris
   materials: forge_metal.winged_amethyst_greatsword, forge_shiny.winged_amethyst_greatsword, forge_vertex_color.winged_amethyst_greatsword
   images: reference.png 588x1568, reference.png.cut 588x1568, winged_amethyst_greatsword_color 1024x1024, winged_amethyst_greatsword_metallic 1024x1024, winged_amethyst_greatsword_roughness 1024x1024
 checks:
-  ok   tris       3252 (<= 5000)
+  ok   tris       3276 (<= 5000)
   ok   weights    0 (<= 4)
   ok   size.z     1.499 (1.45..1.55 m)
   ok   size.x     0.535 (0.5..0.56 m)
   ok   floating   0 (<= 0 pieces in the air; every part must cut into another or rest on the ground)
   ok   dark_metal 0.0 (<= 0.05 of the metal surface painted darker than #6c6c6c)
+  ok   ragged     0.059 (<= 0.1 of an outline's edge zig-zagging)
+  ok   overlap    0.0 (<= 0.05 of a part crossed by another traced part's straight region cut)
+  ok   open_cut   0 (<= 0.2 of a part's straight cut with nothing past it)
   ok   origin     0.0 (bottom center within 0.01 m of 0)
   ok   match      0.945 (>= 0.6 overlap of the front view with the reference picture)
 preview: winged_sword.png
@@ -91,11 +95,11 @@ its left, then rendered from the front and at 3/4.
 
 ![A skull sword and a winged sword: each reference picture next to the built model, from the front and at 3/4](https://raw.githubusercontent.com/ahmetcakr/blender-asset-forge/main/docs/from_picture.png)
 
-- **[Skull sword](https://github.com/ahmetcakr/blender-asset-forge/blob/main/examples/skull_sword/recipe.py)** (9,694 tris, match 0.819): the claw guard and
+- **[Skull sword](https://github.com/ahmetcakr/blender-asset-forge/blob/main/examples/skull_sword/recipe.py)** (11,360 tris, match 0.821): the claw guard and
   blade are traced from the picture, the skull is inflated from a drawn outline (its sockets and
-  teeth come from the picture's relief), and the picture is baked onto both faces.
-- **[Winged sword](https://github.com/ahmetcakr/blender-asset-forge/blob/main/examples/winged_sword/recipe.py)** (3,252 tris, match 0.945): blade, wings,
-  langet and pommel star are traced from the picture, one wing is mirrored for the other, the
+  mouth sink in with `carve=`), and the picture is baked onto both faces.
+- **[Winged sword](https://github.com/ahmetcakr/blender-asset-forge/blob/main/examples/winged_sword/recipe.py)** (3,276 tris, match 0.945): blade, wings
+  and pommel star are traced from the picture, one wing is mirrored for the other, the
   medallion is a ring with amethyst gems, and a gold spiral wraps the purple grip.
 
 ## The web app: from an image to a model
