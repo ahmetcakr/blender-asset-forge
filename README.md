@@ -2,7 +2,10 @@
 
 **Build 3D game assets from Python recipes, with headless Blender, and check them before they ship.**
 
-![Four models built from Python recipes: iron lantern, bearded axe, heraldic shield, treasure chest](https://raw.githubusercontent.com/ahmetcakr/blender-asset-forge/main/docs/hero.png)
+![Eight game models built with blender-asset-forge: a carved standing stone, a horned serpent, a steel cuirass, a masked helmet, a wrecked taxi, a bronze bull, scale armor and a giant wasp](https://raw.githubusercontent.com/ahmetcakr/blender-asset-forge/main/docs/hero_models.jpg)
+
+*Made for a browser game: each model started as one picture in the web app, where an agent wrote the
+recipe. 1,790 to 5,544 triangles each, rendered with `forge render`.*
 
 Coding agents can write the geometry, but they can't see it. blender-asset-forge closes that loop
 without opening Blender:
@@ -90,8 +93,16 @@ below is rendered from the built `.glb` with `forge turntable --engine cycles`.
 
 ### From a picture
 
-One picture in, a game-ready model out: each model below was built from the generated picture on
-its left, then rendered from the front and at 3/4.
+One picture in, a game-ready model out. These three come from the game:
+
+![A standing stone, scale armor and a wrecked taxi: each reference picture next to the built model](https://raw.githubusercontent.com/ahmetcakr/blender-asset-forge/main/docs/picture_to_model.jpg)
+
+- **Standing stone** (2,997 tris, match 0.956): the snake is raised geometry that winds around the sides.
+- **Scale armor** (5,544 tris, match 0.964): a hollow shell a character can wear.
+- **Wrecked taxi** (1,790 tris): the picture shows only its left side.
+
+The two swords below are in the examples, with their recipes. Each was built from the generated
+picture on its left, then rendered from the front and at 3/4.
 
 ![A skull sword and a winged sword: each reference picture next to the built model, from the front and at 3/4](https://raw.githubusercontent.com/ahmetcakr/blender-asset-forge/main/docs/from_picture.png)
 
